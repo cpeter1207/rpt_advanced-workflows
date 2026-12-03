@@ -1,0 +1,38 @@
+name: Describe SD image release inputs
+description: Describe the verified release packages and their corresponding source archive.
+inputs:
+  asset-directory:
+    description: Directory of normalized, verified GitHub release assets.
+    required: true
+  repository:
+    description: Component's public GitHub repository.
+    required: true
+  tag:
+    description: Verified immutable release tag.
+    required: true
+  source-archive:
+    description: Corresponding source basename when there are other archive assets.
+    required: false
+    default: ''
+outputs:
+  manifest-sha256:
+    description: SHA-256 of the public release manifest.
+    value: ${{ steps.describe.outputs.sha256 }}
+runs:
+  using: composite
+  steps:
+    - name: Record exact Debian packages and corresponding source
+      id: describe
+      shell: bash
+      env:
+        ASSET_DIRECTORY: ${{ inputs.asset-directory }}
+        PACKAGE_REPOSITORY: ${{ inputs.repository }}
+        PACKAGE_TAG: ${{ inputs.tag }}
+        SOURCE_ARCHIVE: ${{ inputs.source-archive }}
+      run: |
+        set -euo pipefail
+        args=()
+        if [[ -n "$SOURCE_ARCHIVE" ]]; then args+=(--source-archive "$SOURCE_ARCHIVE"); fi
+        python3 "$GITHUB_ACTION_PATH/manifest.py" "$ASSET_DIRECTORY" "$PACKAGE_REPOSITORY" "$PACKAGE_TAG" "${args[@]}"
+        read -r digest _ < <(sha256sum "$ASSET_DIRECTORY/release-manifest.json")
+        printf 'sha256=%s\n' "$digest" >> "$GITHUB_OUTPUT"

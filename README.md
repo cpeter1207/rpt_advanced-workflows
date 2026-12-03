@@ -92,6 +92,11 @@ and the source archive use the caller's exact commit. Tags with a suffix are
 GitHub prereleases. Creating or editing workflow code does not create a release;
 the production repository must push a version tag through its thin caller.
 
+Component releases publish release-manifest.json with package versions,
+architecture, SHA-256 digests and corresponding source. An optional
+IMAGE_BUILD_DISPATCH_TOKEN starts the SD image workflow after release.
+The image repository also checks for newly published manifests on a schedule.
+
 After a validated change reaches `main`, the thin documentation caller rebuilds
 and publishes that revision's Doxygen and Rustdoc sites. It installs the released
 shared dependencies selected by that checkout before generating documentation,

@@ -4,6 +4,8 @@ on:
     secrets:
       APT_INDEX_DISPATCH_TOKEN:
         required: false
+      IMAGE_BUILD_DISPATCH_TOKEN:
+        required: false
     inputs:
       code_ref:
         description: Immutable tagged production revision to release.
@@ -121,16 +123,25 @@ jobs:
             if test "$package" != "$normalized"; then mv "$package" "$normalized"; fi
           done
           sha256sum ./*.tar.gz ./*.deb > SHA256SUMS
+      - name: Prepare the SD image release manifest
+        uses: cpeter1207/rpt_advanced-workflows/.github/actions/image-release-manifest@main
+        id: image-manifest
+        with:
+          asset-directory: build
+          repository: cpeter1207/rpt_advanced
+          tag: ${{ inputs.tag }}
       - name: Publish after artifact verification succeeds
+        id: published-release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: cpeter1207/rpt_advanced
           TAG: ${{ inputs.tag }}
         run: |
+          (cd build && sha256sum release-manifest.json >> SHA256SUMS)
           options=()
           if [[ "$TAG" == *-* ]]; then options+=(--prerelease); fi
           gh release create "$TAG" --verify-tag --generate-notes \
-            "${options[@]}" build/*.tar.gz build/*.deb build/SHA256SUMS
+            "${options[@]}" build/*.tar.gz build/*.deb build/SHA256SUMS build/release-manifest.json
       - name: Refresh the signed Debian package index
         if: ${{ env.INDEX_TOKEN != '' }}
         uses: cpeter1207/USBRadioPlus-Workflows/actions/dispatch-package-index@main
@@ -141,3 +152,12 @@ jobs:
       - name: Report a missing package-index token
         if: ${{ env.INDEX_TOKEN == '' }}
         run: echo '::notice::APT_INDEX_DISPATCH_TOKEN was not supplied; release assets are published, but the signed package index was not refreshed.'
+      - name: Notify the SD image builder
+        if: ${{ !cancelled() && steps.published-release.outcome == 'success' }}
+        continue-on-error: true
+        uses: cpeter1207/rpt_advanced-workflows/.github/actions/dispatch-image-release@main
+        with:
+          repository: cpeter1207/rpt_advanced
+          tag: ${{ inputs.tag }}
+          manifest-sha256: ${{ steps.image-manifest.outputs.manifest-sha256 }}
+          token: ${{ secrets.IMAGE_BUILD_DISPATCH_TOKEN }}

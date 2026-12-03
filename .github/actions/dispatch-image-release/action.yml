@@ -1,0 +1,37 @@
+name: Notify the SD image builder
+description: Request an image after a component release becomes available.
+inputs:
+  repository:
+    description: Component's public GitHub repository.
+    required: true
+  tag:
+    description: Published component release tag.
+    required: true
+  manifest-sha256:
+    description: SHA-256 of that release's release-manifest.json asset.
+    required: true
+  token:
+    description: Optional token granting contents write on cpeter1207/rpt-advanced-sd-image.
+    required: false
+    default: ''
+runs:
+  using: composite
+  steps:
+    - name: Request the new component image
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        PACKAGE_REPOSITORY: ${{ inputs.repository }}
+        PACKAGE_TAG: ${{ inputs.tag }}
+        MANIFEST_SHA256: ${{ inputs.manifest-sha256 }}
+      run: |
+        set -euo pipefail
+        if [[ -z "$GH_TOKEN" ]]; then
+          echo '::notice::The image builder will discover this release during scheduled reconciliation.'
+          exit 0
+        fi
+        [[ "$MANIFEST_SHA256" =~ ^[0-9a-f]{64}$ ]]
+        jq -n --arg repo "$PACKAGE_REPOSITORY" --arg tag "$PACKAGE_TAG" --arg sha "$MANIFEST_SHA256" \
+          '{event_type:"rpt-advanced-component-released",client_payload:{repository:$repo,tag:$tag,
+            release_manifest:"release-manifest.json",manifest_sha256:$sha}}' \
+          | gh api --method POST repos/cpeter1207/rpt-advanced-sd-image/dispatches --input -
