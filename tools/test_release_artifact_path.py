@@ -39,6 +39,9 @@ def main():
     assert re.search(r"(?m)^\s+install: ['\"]?true['\"]?\s*$", dependency_step), (
         "release must install dependencies over the base image's packages"
     )
+    assert "/.github/actions/package-release-sofia@main" in package_job, (
+        "release must install the pinned Debian Sofia packages before building"
+    )
     build = workflow.split("      - name: Build Debian packages\n", 1)[1]
     run = build.split("      - uses:", 1)[0].split("run:", 1)[1].strip()
     if run.startswith("|\n"):
@@ -49,6 +52,9 @@ def main():
         root = Path(temporary)
         workspace = root / "workspace"
         workspace.mkdir()
+        sofia = workspace / "sofia-packages"
+        sofia.mkdir()
+        (sofia / "libsofia-sip-ua0_test_amd64.deb").write_text("sofia")
         builder = root / "dpkg-buildpackage"
         builder.write_text(
             "#!/bin/sh\nprintf package > ../rpt-advanced_test_amd64.deb\n"
@@ -62,8 +68,7 @@ def main():
         )
         assert not ({".", ".."} & set(pattern.split("/"))), "unsafe upload path"
         packages = list(workspace.glob(pattern))
-        assert len(packages) == 1, "built package missing from upload glob"
-        assert packages[0].read_text() == "package"
+        assert {package.read_text() for package in packages} == {"package", "sofia"}
     print("Release artifact path regression passed")
 
 

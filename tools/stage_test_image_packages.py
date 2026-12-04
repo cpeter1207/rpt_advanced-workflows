@@ -8,8 +8,9 @@ from pathlib import Path
 PACKAGES = (
     "app-rpt-advanced",
     "rpt-advanced",
-    "librptadv-file-adapter1",
-    "librptadv-speech-adapter1",
+    "rpt-advanced-cli",
+    "librptadv-file-adapter2",
+    "librptadv-speech-adapter2",
     "librptadv-control-asterisk-adapter1",
     "librptadv-control-standalone-adapter1",
     "librptadv-resolver-adapter1",

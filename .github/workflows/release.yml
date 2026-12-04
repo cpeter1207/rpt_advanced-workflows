@@ -86,15 +86,23 @@ jobs:
         uses: cpeter1207/rpt_advanced-workflows/.github/actions/install-shared-dependencies@main
         with:
           install: 'true'
+      - name: Install the native Sofia packages
+        uses: cpeter1207/rpt_advanced-workflows/.github/actions/package-release-sofia@main
       - name: Build Debian packages
         run: |
           DEB_BUILD_OPTIONS=nocheck dpkg-buildpackage -us -uc -b
           mkdir -p release-packages
-          cp ../*.deb release-packages/
+          cp ../*.deb sofia-packages/*.deb release-packages/
       - uses: actions/upload-artifact@v7
         with:
           name: debian13-${{ matrix.arch }}
           path: release-packages/*.deb
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        if: matrix.arch == 'amd64'
+        with:
+          name: upstream-sofia-source
+          path: sofia-packages/*.tar.gz
           if-no-files-found: error
   publish:
     needs: [verified-images, packages]
@@ -111,11 +119,15 @@ jobs:
           pattern: debian13-*
           path: build
           merge-multiple: true
+      - uses: actions/download-artifact@v8
+        with:
+          name: upstream-sofia-source
+          path: third-party
       - name: Package the verified revision
         env:
           TAG: ${{ inputs.tag }}
         run: |
-          make dist VERSION="${TAG#v}"
+          make dist VERSION="${TAG#v}" DIST_EXTRA_FILES=third-party
           cd build
           # GitHub normalizes tildes in asset names; checksum the final names.
           for package in ./*.deb; do

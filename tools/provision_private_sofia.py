@@ -69,19 +69,23 @@ def validate_install(prefix):
     )
 
 
+def prepare_source(work):
+    """Fetch and verify the upstream tree and Debian packaging together."""
+    archive = work / f"sofia-sip-v{VERSION}.tar.gz"
+    with urllib.request.urlopen(URL, timeout=60) as response:
+        archive.write_bytes(response.read())
+    verify_archive(archive)
+    with tarfile.open(archive) as source:
+        source.extractall(work, filter="data")
+    return archive, work / f"sofia-sip-{VERSION}"
+
+
 def main():
     root = Path(os.environ["RUNNER_TEMP"])
     prefix = private_prefix(root)
     environment = build_environment(prefix, os.environ)
     with tempfile.TemporaryDirectory(prefix="sofia-source-", dir=root) as temporary:
-        work = Path(temporary)
-        archive = work / "source.tar.gz"
-        with urllib.request.urlopen(URL, timeout=60) as response:
-            archive.write_bytes(response.read())
-        verify_archive(archive)
-        with tarfile.open(archive) as source:
-            source.extractall(work, filter="data")
-        source = work / f"sofia-sip-{VERSION}"
+        _, source = prepare_source(Path(temporary))
         for command in (
             ["autoreconf", "-fi"],
             ["./configure", f"--prefix={prefix}", "--disable-static"],
