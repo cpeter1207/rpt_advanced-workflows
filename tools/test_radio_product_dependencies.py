@@ -739,26 +739,26 @@ pkg-config() {
                 ),
                 (
                     "librptadvsquelch",
-                    "v0.1.0-alpha.2",
+                    "v0.1.0-alpha.3",
                     "librptadvsquelch2",
                     "librptadvsquelch-dev",
                 ),
                 (
                     "librptadvctcss",
-                    "v0.1.0-alpha.2",
+                    "v0.1.0-alpha.3",
                     "librptadvctcss2",
                     "librptadvctcss-dev",
                 ),
                 (
                     "librptadvdtmf",
-                    "v0.1.0-alpha.2",
+                    "v0.1.0-alpha.5",
                     "librptadvdtmf1",
                     "librptadvdtmf-dev",
                 ),
                 *(
                     (
                         f"librptadv{name}",
-                        "v0.1.0-alpha.1",
+                        "v0.1.0-alpha.2",
                         f"librptadv{name}1",
                         f"librptadv{name}-dev",
                     )
@@ -768,8 +768,13 @@ pkg-config() {
                         "tone",
                         "morse",
                         "template",
-                        "schedule",
                     )
+                ),
+                (
+                    "librptadvschedule",
+                    "v0.1.0-alpha.1",
+                    "librptadvschedule1",
+                    "librptadvschedule-dev",
                 ),
             ):
                 expected.add(f"{repository} {tag} {runtime}")
