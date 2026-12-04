@@ -30,7 +30,7 @@ class PackageSelectionTests(unittest.TestCase):
                 ):
                     (root / f"{unrelated}_1_arm64.deb").touch()
                 selected = select_packages(root)
-                self.assertEqual(len(selected), 9)
+                self.assertEqual(len(selected), len(PACKAGES) + 1)
                 destination = root / "staged"
                 stage_packages(root, destination)
                 self.assertEqual(

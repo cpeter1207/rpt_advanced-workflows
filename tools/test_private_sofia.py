@@ -91,11 +91,14 @@ class PrivateSofiaTests(unittest.TestCase):
             )
 
     def test_preflight_and_all_quality_jobs_provision(self):
-        for name, count in [("preflight.yml", 1), ("quality.yml", 3)]:
+        for name, count in [("preflight.yml", 1), ("quality.yml", 2)]:
             workflow = (ROOT / ".github/workflows" / name).read_text()
             self.assertEqual(
                 workflow.count("/.github/actions/provision-private-sofia@main"), count
             )
+        quality = (ROOT / ".github/workflows/quality.yml").read_text()
+        platforms = quality.split("  platforms:\n", 1)[1].split("  coverage:\n", 1)[0]
+        self.assertIn("/.github/actions/package-release-sofia@main", platforms)
         action = (
             ROOT / ".github/actions/provision-private-sofia/action.yml"
         ).read_text()

@@ -1,0 +1,20 @@
+name: Package the pinned Sofia dependency
+description: Build and install the native Debian runtime and SDK from upstream source.
+inputs:
+  directory:
+    description: Output directory for the runtime, SDK and source.
+    default: sofia-packages
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        OUTPUT: ${{ inputs.directory }}
+      run: |
+        set -euo pipefail
+        apt-get update
+        DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+          debhelper dh-autoreconf libglib2.0-dev libssl-dev
+        DEB_BUILD_OPTIONS='nocheck parallel=2' python3 "$GITHUB_ACTION_PATH/../../../tools/package_release_sofia.py" "$OUTPUT"
+        apt-get install -y --no-install-recommends "$(realpath "$OUTPUT")"/*.deb
+        test "$(pkg-config --modversion sofia-sip-ua)" = 1.13.19
