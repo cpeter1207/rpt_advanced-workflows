@@ -172,6 +172,15 @@ if command == ["container", "inspect"]:
 elif command == ["container", "create"]:
     pattern, = (a.split("=", 1)[1] for a in args if a.startswith("LLVM_PROFILE_FILE="))
     (root / "profile-path").write_text(pattern)
+    directory = next(
+        (
+            a.split("=", 1)[1]
+            for a in args
+            if a.startswith("RPTADV_TURN_COVERAGE_DIRECTORY=")
+        ),
+        "",
+    )
+    (root / "coverage-directory").write_text(directory)
     print("test-turn")
 elif command == ["container", "cp"]:
     original, destination = args[2:]
@@ -186,8 +195,12 @@ elif command == ["container", "start"]:
     pattern = (root / "profile-path").read_text()
     state = os.environ["TURN_PROFILE_STATE"]
     if state == "partial":
-        profile = root / pattern.replace("%p", "udp").lstrip("/")
-        profile.write_bytes(b"udp fixture")
+        directory = (root / "coverage-directory").read_text()
+        name = (
+            f"{directory}/webrtc-relay-udp.profraw"
+            if directory else pattern.replace("%p", "101")
+        )
+        (root / name.lstrip("/")).write_bytes(b"udp fixture")
     elif state != "missing":
         for pid, content in (("101", b"udp fixture"), ("102", b"tcp fixture")):
             profile = root / pattern.replace("%p", pid).lstrip("/")
