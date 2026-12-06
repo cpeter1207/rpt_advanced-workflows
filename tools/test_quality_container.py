@@ -185,7 +185,10 @@ elif command == ["container", "cp"]:
 elif command == ["container", "start"]:
     pattern = (root / "profile-path").read_text()
     state = os.environ["TURN_PROFILE_STATE"]
-    if state != "missing":
+    if state == "partial":
+        profile = root / pattern.replace("%p", "udp").lstrip("/")
+        profile.write_bytes(b"udp fixture")
+    elif state != "missing":
         for pid, content in (("101", b"udp fixture"), ("102", b"tcp fixture")):
             profile = root / pattern.replace("%p", pid).lstrip("/")
             profile.write_bytes(content if state == "complete" else b"")
@@ -234,8 +237,8 @@ elif command not in (["container", "ls"], ["container", "rm"]):
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assertEqual(profiles, [b"tcp fixture", b"udp fixture"])
 
-    def test_turn_fails_without_coverage_profiles(self):
-        for state in ("missing", "empty"):
+    def test_turn_fails_without_complete_coverage_profiles(self):
+        for state in ("missing", "empty", "partial"):
             with self.subTest(state=state):
                 completed, profiles = self.run_turn(state)
                 self.assertNotEqual(completed.returncode, 0, completed.stdout)
