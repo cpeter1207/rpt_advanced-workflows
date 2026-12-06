@@ -80,11 +80,15 @@ jobs:
           install: 'true'
       - name: Provision pinned private Sofia for CI only
         uses: cpeter1207/rpt_advanced-workflows/.github/actions/provision-private-sofia@main
+      - name: Install the Docker client for the isolated TURN fixture
+        run: apt-get install -y --no-install-recommends docker-cli
       - name: Collect amd64 coverage with resource observations
         uses: cpeter1207/rpt_advanced-workflows/.github/actions/resource-report@main
+        env:
+          RPTADV_TURN_JOB_CONTAINER: ${{ job.container.id }}
         with:
           label: coverage-debian13-amd64
-          command: make coverage
+          command: make coverage RPTADV_TURN_COVERAGE_RUNNER="$GITHUB_ACTION_PATH/../../../tools/run-turn-quality-container.sh"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
