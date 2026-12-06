@@ -185,7 +185,9 @@ class ResourceReport(unittest.TestCase):
         root = REPORTER.parents[1]
         source = (root / ".github/workflows/quality.yml").read_text()
         self.assertIn("command: make platform-verify", source)
-        self.assertIn("command: make coverage", source)
+        self.assertRegex(
+            source, r"(?m)^[ ]+command: (?:>-\n[ ]+)?make coverage(?:[ ]|$)"
+        )
         self.assertIn(
             "command: env DEB_BUILD_OPTIONS=nocheck dpkg-buildpackage -us -uc -b",
             source,
