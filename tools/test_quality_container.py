@@ -1,4 +1,4 @@
-"""Verify constrained launcher arguments without starting Docker."""
+"""Verify quality launcher arguments and TURN profile collection with mocked Docker."""
 
 import fcntl
 import json
@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 
 SCRIPT = Path(__file__).with_name("run-in-quality-container.sh")
+TURN_SCRIPT = SCRIPT.with_name("run-turn-quality-container.sh")
 
 
 class LauncherTests(unittest.TestCase):
@@ -143,6 +144,118 @@ if args and args[0] == "run":
         completed, calls = self.run_launcher(result=124)
         self.assertEqual(completed.returncode, 124)
         self.assertIn(["container", "rm", "--force", "test-owned-container"], calls)
+
+
+class TurnProfileTests(unittest.TestCase):
+    def run_turn(self, profile_state="complete"):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            output = root / "output"
+            output.mkdir()
+            docker = root / "docker"
+            docker.write_text("""#!/usr/bin/python3
+import os
+import shutil
+import sys
+from pathlib import Path
+
+root = Path(os.environ["MOCK_TURN_CONTAINER"])
+args = sys.argv[1:]
+command = args[:2]
+
+def location(spec):
+    prefix = "test-turn:"
+    return root / spec[len(prefix):].lstrip("/") if spec.startswith(prefix) else Path(spec)
+
+if command == ["container", "inspect"]:
+    print("sha256:test-quality-image")
+elif command == ["container", "create"]:
+    pattern, = (a.split("=", 1)[1] for a in args if a.startswith("LLVM_PROFILE_FILE="))
+    (root / "profile-path").write_text(pattern)
+    directory = next(
+        (
+            a.split("=", 1)[1]
+            for a in args
+            if a.startswith("RPTADV_TURN_COVERAGE_DIRECTORY=")
+        ),
+        "",
+    )
+    (root / "coverage-directory").write_text(directory)
+    print("test-turn")
+elif command == ["container", "cp"]:
+    original, destination = args[2:]
+    source, target = location(original), location(destination)
+    if source.is_dir():
+        if target.is_dir() and not original.endswith("/."):
+            target /= source.name
+        shutil.copytree(source, target, dirs_exist_ok=True)
+    else:
+        shutil.copyfile(source, target)
+elif command == ["container", "start"]:
+    pattern = (root / "profile-path").read_text()
+    state = os.environ["TURN_PROFILE_STATE"]
+    if state == "partial":
+        directory = (root / "coverage-directory").read_text()
+        name = (
+            f"{directory}/webrtc-relay-udp.profraw"
+            if directory else pattern.replace("%p", "101")
+        )
+        (root / name.lstrip("/")).write_bytes(b"udp fixture")
+    elif state != "missing":
+        for pid, content in (("101", b"udp fixture"), ("102", b"tcp fixture")):
+            profile = root / pattern.replace("%p", pid).lstrip("/")
+            profile.write_bytes(content if state == "complete" else b"")
+elif command not in (["container", "ls"], ["container", "rm"]):
+    raise SystemExit(f"unexpected Docker command: {args}")
+""")
+            docker.chmod(0o755)
+            for name, script in {
+                "apt-get": (
+                    'for arg; do case "$arg" in Dir::Cache::archives=*) '
+                    'touch "${arg#*=}/coturn.deb";; esac; done'
+                ),
+                "dpkg-architecture": "printf '%s\\n' x86_64-linux-gnu",
+                "dpkg-deb": "exit 0",
+            }.items():
+                command = root / name
+                command.write_text(f"#!/bin/sh\n{script}\n")
+                command.chmod(0o755)
+            container = root / "container"
+            status = container / "var/lib/dpkg/status"
+            status.parent.mkdir(parents=True)
+            status.touch()
+            fixture, relay = root / "fixture.py", root / "relay"
+            fixture.touch()
+            relay.touch()
+            completed = subprocess.run(
+                ["sh", TURN_SCRIPT, fixture, relay],
+                env=dict(
+                    os.environ,
+                    PATH=f"{root}:/usr/bin:/bin",
+                    MOCK_TURN_CONTAINER=str(container),
+                    TURN_PROFILE_STATE=profile_state,
+                    TMPDIR=str(root),
+                    RPTADV_COVERAGE_JOB_CONTAINER="test-quality-job",
+                    LLVM_PROFILE_FILE=str(output / "coverage-%p.profraw"),
+                ),
+                check=False,
+                text=True,
+                capture_output=True,
+            )
+            profiles = sorted(path.read_bytes() for path in output.glob("*.profraw"))
+            return completed, profiles
+
+    def test_turn_process_profiles_are_both_collected(self):
+        completed, profiles = self.run_turn()
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(profiles, [b"tcp fixture", b"udp fixture"])
+
+    def test_turn_fails_without_complete_coverage_profiles(self):
+        for state in ("missing", "empty", "partial"):
+            with self.subTest(state=state):
+                completed, profiles = self.run_turn(state)
+                self.assertNotEqual(completed.returncode, 0, completed.stdout)
+                self.assertEqual(profiles, [])
 
 
 class ImageDefaultsTests(unittest.TestCase):
