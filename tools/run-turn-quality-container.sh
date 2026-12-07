@@ -3,27 +3,54 @@
 ## @brief Replay the exact instrumented TURN test in a loopback-only sibling.
 set -eu
 
-if [ "$#" -ne 2 ]; then
-	printf '%s\n' "usage: $0 TURN_FIXTURE_PY WEBRTC_RELAY_TEST" >&2
+if [ "$#" -ne 2 ] && [ "$#" -ne 3 ]; then
+	printf '%s\n' "usage: $0 TURN_FIXTURE_PY WEBRTC_RELAY_TEST [PRODUCT_REVIEWER]" >&2
 	exit 2
 fi
+fixture=$1
+relay_test=$2
+reviewer=${3-}
 profile_dir=$(dirname "${LLVM_PROFILE_FILE:?expected the canonical coverage environment}")
 # shellcheck source=tools/loopback-quality-container.sh
 . "$(dirname "$0")/loopback-quality-container.sh"
 prepare_loopback_container webrtc-relay
 
 multiarch=$(dpkg-architecture -qDEB_HOST_MULTIARCH)
+runtime_lib="/fixture/runtime/usr/lib/$multiarch:/fixture/runtime/lib/$multiarch"
+set -- /fixture/run-webrtc-turn.py --inside /fixture/runtime/usr/bin/turnserver /fixture/webrtc_relay
+if [ -n "$reviewer" ]; then
+	workspace=$(pwd -P)
+	source="$work/input$workspace"
+	sdk="$work/input/fixture/sdk"
+	mkdir -p "$source/rust/product" "$source/build" "$sdk"
+	# Match the source and provider paths embedded in the native coverage build.
+	cp --parents tests/managed_station_fixture/run_reviews.py tests/managed_station_fixture/audio.c \
+		tests/managed_station_fixture/gpio.c tests/test_sip_registration.py \
+		rust/peer-support/tests/https-pki.sh "$source"
+	cp build/rpt-advanced build/librptadv_*.so.* "$source/build/"
+	cp "$reviewer" "$work/input/fixture/product-reviewer"
+	for package in dependencies/packages/*.deb; do
+		dpkg-deb -x "$package" "$sdk"
+	done
+	set -- "$@" /fixture/product-reviewer "$workspace/build/rpt-advanced" \
+		"$workspace/tests/managed_station_fixture/run_reviews.py"
+	set -- --env "RPT_ADVANCED_LIBDIR=$workspace/build" \
+		--env "CC=cc -I/fixture/sdk/usr/include -I/fixture/sdk/usr/include/$multiarch" \
+		--entrypoint /usr/bin/python3 "$image" "$@"
+	runtime_lib="$workspace/build:/fixture/sdk/usr/lib/$multiarch:$runtime_lib"
+else
+	set -- --entrypoint /usr/bin/python3 "$image" "$@"
+fi
 create_loopback_container \
 	--env RUST_TEST_THREADS=1 --env 'LLVM_PROFILE_FILE=/fixture/profiles/webrtc-relay-%p.profraw' \
 	--env RPTADV_TURN_COVERAGE_DIRECTORY=/fixture/profiles \
-	--env "LD_LIBRARY_PATH=/fixture/runtime/usr/lib/$multiarch:/fixture/runtime/lib/$multiarch" \
+	--env "LD_LIBRARY_PATH=$runtime_lib" \
 	--env 'PATH=/fixture/runtime/usr/sbin:/fixture/runtime/usr/bin:/usr/sbin:/usr/bin:/sbin:/bin' \
-	--entrypoint /usr/bin/python3 "$image" \
-	/fixture/run-webrtc-turn.py --inside /fixture/runtime/usr/bin/turnserver /fixture/webrtc_relay
+	"$@"
 
 # Resolve signed Debian packages against the untouched sibling image and extract
 # their files without installing coturn or running package services.
-mkdir -p "$work/debs" "$work/input/runtime" "$work/input/profiles"
+mkdir -p "$work/debs" "$work/input/fixture/runtime" "$work/input/fixture/profiles"
 chmod 0711 "$work"
 docker container cp "$container:/var/lib/dpkg/status" "$work/status"
 apt-get -y --download-only --no-install-recommends --reinstall \
@@ -31,13 +58,13 @@ apt-get -y --download-only --no-install-recommends --reinstall \
 	-o "Dir::State::status=$work/status" -o "Dir::Cache::archives=$work/debs" \
 	install coturn iproute2
 for package in "$work/debs/"*.deb; do
-	dpkg-deb -x "$package" "$work/input/runtime"
+	dpkg-deb -x "$package" "$work/input/fixture/runtime"
 done
-cp "$1" "$work/input/run-webrtc-turn.py"
-cp "$2" "$work/input/webrtc_relay"
-sha256sum "$1" "$2"
+cp "$fixture" "$work/input/fixture/run-webrtc-turn.py"
+cp "$relay_test" "$work/input/fixture/webrtc_relay"
+sha256sum "$fixture" "$relay_test"
 printf 'Running TURN coverage in %s\n' "$image"
-docker container cp "$work/input" "$container:/fixture"
+docker container cp "$work/input/." "$container:/"
 docker container start --attach "$container"
 docker container cp "$container:/fixture/profiles" "$work/profiles"
 udp_profile="$work/profiles/webrtc-relay-udp.profraw"
@@ -51,3 +78,16 @@ for profile do
 	test -s "$profile"
 done
 cp "$@" "$profile_dir/"
+if [ -n "$reviewer" ]; then
+	set -- "$work/profiles/product/standalone-managed-webrtc-receive-only-product-turn-"*.profraw
+	for profile do
+		test -s "$profile"
+	done
+	# Require the coverage object from the attached foreground, not just reviewer profiles.
+	product_id=$(readelf -n "$workspace/build/librptadv_product.so.3" | awk '/Build ID:/ {print $3; exit}')
+	test -n "$product_id"
+	llvm_profdata=$(rustc --print target-libdir)/../bin/llvm-profdata
+	"$llvm_profdata" merge -sparse "$@" -o "$work/product-turn.profdata"
+	"$llvm_profdata" show --binary-ids "$work/product-turn.profdata" | grep -Fxq "$product_id"
+	cp "$@" "$profile_dir/"
+fi
