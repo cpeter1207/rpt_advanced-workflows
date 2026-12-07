@@ -147,13 +147,14 @@ if args and args[0] == "run":
 
 
 class TurnProfileTests(unittest.TestCase):
-    def run_turn(self, profile_state="complete"):
+    def run_turn(self, profile_state="complete", product_state=None):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             output = root / "output"
             output.mkdir()
             docker = root / "docker"
             docker.write_text("""#!/usr/bin/python3
+import json
 import os
 import shutil
 import sys
@@ -170,6 +171,7 @@ def location(spec):
 if command == ["container", "inspect"]:
     print("sha256:test-quality-image")
 elif command == ["container", "create"]:
+    (root / "create-args").write_text(json.dumps(args))
     pattern, = (a.split("=", 1)[1] for a in args if a.startswith("LLVM_PROFILE_FILE="))
     (root / "profile-path").write_text(pattern)
     directory = next(
@@ -205,6 +207,21 @@ elif command == ["container", "start"]:
         for pid, content in (("101", b"udp fixture"), ("102", b"tcp fixture")):
             profile = root / pattern.replace("%p", pid).lstrip("/")
             profile.write_bytes(content if state == "complete" else b"")
+    create = json.loads((root / "create-args").read_text())
+    product = os.environ.get("PRODUCT_TURN_PROFILE_STATE")
+    if product:
+        assert create[-3] == "/fixture/product-reviewer", create
+        for item in create[-3:]:
+            assert (root / item.lstrip("/")).is_file(), item
+        assert "--network" in create and create[create.index("--network") + 1] == "none"
+        if product != "missing":
+            profiles = root / "fixture/profiles/product"
+            profiles.mkdir()
+            prefix = "standalone-managed-webrtc-receive-only-product-turn-"
+            for suffix, content in (("10-20", b"reviewer"), ("30-40", b"foreground")):
+                (profiles / f"{prefix}{suffix}.profraw").write_bytes(
+                    b"" if product == "empty" else content
+                )
 elif command not in (["container", "ls"], ["container", "rm"]):
     raise SystemExit(f"unexpected Docker command: {args}")
 """)
@@ -216,8 +233,17 @@ elif command not in (["container", "ls"], ["container", "rm"]):
                 ),
                 "dpkg-architecture": "printf '%s\\n' x86_64-linux-gnu",
                 "dpkg-deb": "exit 0",
+                "readelf": "printf '%s\\n' 'Build ID: product-id'",
+                "rustc": 'printf "%s\\n" "$TMPDIR/mock-rustup/lib"',
+                "mock-rustup/bin/llvm-profdata": (
+                    'if [ "$1" = merge ]; then '
+                    'for arg; do :; done; printf product > "$arg"; '
+                    'elif [ "$PRODUCT_TURN_PROFILE_STATE" = wrong-object ]; then '
+                    'printf "%s\\n" reviewer-id; else printf "%s\\n" product-id; fi'
+                ),
             }.items():
                 command = root / name
+                command.parent.mkdir(parents=True, exist_ok=True)
                 command.write_text(f"#!/bin/sh\n{script}\n")
                 command.chmod(0o755)
             container = root / "container"
@@ -227,8 +253,32 @@ elif command not in (["container", "ls"], ["container", "rm"]):
             fixture, relay = root / "fixture.py", root / "relay"
             fixture.touch()
             relay.touch()
+            workspace = root / "source"
+            workspace.mkdir()
+            args = ["sh", TURN_SCRIPT, fixture, relay]
+            product_environment = {}
+            if product_state is not None:
+                (root / "mock-rustup/lib").mkdir()
+                for name in (
+                    "build/rpt-advanced",
+                    "build/librptadv_product.so.3",
+                    "dependencies/packages/test.deb",
+                    "rust/peer-support/tests/https-pki.sh",
+                    "tests/managed_station_fixture/audio.c",
+                    "tests/managed_station_fixture/gpio.c",
+                    "tests/managed_station_fixture/run_reviews.py",
+                    "tests/test_sip_registration.py",
+                ):
+                    staged = workspace / name
+                    staged.parent.mkdir(parents=True, exist_ok=True)
+                    staged.touch()
+                reviewer = root / "product-reviewer"
+                reviewer.touch()
+                args.append(reviewer)
+                product_environment["PRODUCT_TURN_PROFILE_STATE"] = product_state
             completed = subprocess.run(
-                ["sh", TURN_SCRIPT, fixture, relay],
+                args,
+                cwd=workspace,
                 env=dict(
                     os.environ,
                     PATH=f"{root}:/usr/bin:/bin",
@@ -237,6 +287,7 @@ elif command not in (["container", "ls"], ["container", "rm"]):
                     TMPDIR=str(root),
                     RPTADV_COVERAGE_JOB_CONTAINER="test-quality-job",
                     LLVM_PROFILE_FILE=str(output / "coverage-%p.profraw"),
+                    **product_environment,
                 ),
                 check=False,
                 text=True,
@@ -256,6 +307,20 @@ elif command not in (["container", "ls"], ["container", "rm"]):
                 completed, profiles = self.run_turn(state)
                 self.assertNotEqual(completed.returncode, 0, completed.stdout)
                 self.assertEqual(profiles, [])
+
+    def test_product_turn_collects_native_profiles_alongside_peer_suites(self):
+        completed, profiles = self.run_turn(product_state="complete")
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(
+            profiles, [b"foreground", b"reviewer", b"tcp fixture", b"udp fixture"]
+        )
+
+    def test_product_turn_requires_the_expected_foreground_profile(self):
+        for state in ("missing", "empty", "wrong-object"):
+            with self.subTest(state=state):
+                completed, profiles = self.run_turn(product_state=state)
+                self.assertNotEqual(completed.returncode, 0, completed.stdout)
+                self.assertEqual(profiles, [b"tcp fixture", b"udp fixture"])
 
 
 class ImageDefaultsTests(unittest.TestCase):
