@@ -101,6 +101,7 @@ esac
                 "--allow-downgrades",
                 "-y",
                 "--no-install-recommends",
+                "libssl-dev",
                 f"./{archive.name}",
             ],
         )
