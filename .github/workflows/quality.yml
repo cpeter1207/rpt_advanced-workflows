@@ -28,11 +28,13 @@ jobs:
       - name: Check formatting, analysis, and documentation concurrently
         run: make -j3 quality
   platforms:
+    name: ${{ matrix.task == 'verify' && format('platforms ({0})', matrix.arch) || format('Native package ({0})', matrix.arch) }}
     needs: independent
     strategy:
       fail-fast: false
       matrix:
         arch: [amd64, arm64]
+        task: [verify, package]
         include:
           - arch: amd64
             runner: ubuntu-24.04
@@ -56,11 +58,13 @@ jobs:
           EXPECTED_ARCH: ${{ matrix.arch }}
         run: test "$(dpkg --print-architecture)" = "$EXPECTED_ARCH"
       - name: Build, test, and stage installation with resource observations
+        if: ${{ matrix.task == 'verify' }}
         uses: cpeter1207/rpt_advanced-workflows/.github/actions/resource-report@main
         with:
           label: platform-verify-debian13-${{ matrix.arch }}
           command: make platform-verify
       - name: Package with resource observations
+        if: ${{ matrix.task == 'package' }}
         uses: cpeter1207/rpt_advanced-workflows/.github/actions/resource-report@main
         with:
           label: packaging-debian13-${{ matrix.arch }}
