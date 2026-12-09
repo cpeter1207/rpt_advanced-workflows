@@ -52,7 +52,14 @@ WORKDIR /opt/rpt-testing
 COPY --from=build /source/build/chan_rpt_fixture.so ./build/
 COPY --from=build /source/build/asterisk-fixture/ ./build/asterisk-fixture/
 COPY --from=build /source/rust/peer-support/tests/https-pki.sh ./rust/peer-support/tests/
-COPY --from=build /source/tests/test_rust_asterisk_lifecycle.py /source/tests/test_asterisk_integration.py /source/tests/test_link_integration.py /source/tests/asterisk_working_store.py /source/tests/echolink_fixture.py ./tests/
+COPY --from=build \
+    /source/tests/test_rust_asterisk_lifecycle.py \
+    /source/tests/test_asterisk_integration.py \
+    /source/tests/test_link_integration.py \
+    /source/tests/asterisk_working_store.py \
+    /source/tests/echolink_fixture.py \
+    /source/tests/managed_direct_echo.py \
+    ./tests/
 # Load the packaged module in place so its relative RUNPATH resolves correctly.
 RUN module="$(dpkg-query -L app-rpt-advanced | grep '/asterisk/modules/app_rpt_advanced[.]so$')" && \
     test -f "$module" && \
