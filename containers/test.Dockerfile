@@ -53,11 +53,14 @@ COPY --from=build /source/build/chan_rpt_fixture.so ./build/
 COPY --from=build /source/build/asterisk-fixture/ ./build/asterisk-fixture/
 COPY --from=build /source/rust/peer-support/tests/https-pki.sh ./rust/peer-support/tests/
 COPY --from=build /source/tests/test_rust_asterisk_lifecycle.py /source/tests/test_asterisk_integration.py /source/tests/test_link_integration.py /source/tests/asterisk_working_store.py /source/tests/echolink_fixture.py ./tests/
-RUN mkdir -p lib/asterisk/modules examples && \
-    cp /usr/lib/*/asterisk/modules/app_rpt_advanced.so lib/asterisk/modules/ && \
+# Load the packaged module in place so its relative RUNPATH resolves correctly.
+RUN module="$(dpkg-query -L app-rpt-advanced | grep '/asterisk/modules/app_rpt_advanced[.]so$')" && \
+    test -f "$module" && \
+    mkdir -p examples && \
     ln -s /usr/bin/rpt-advanced-store build/rpt-advanced-store && \
-    cp build/chan_rpt_fixture.so lib/asterisk/modules/ && \
+    install -m 0755 build/chan_rpt_fixture.so "${module%/*}/chan_rpt_fixture.so" && \
     cp /usr/share/doc/rpt-advanced/examples/rpt_advanced.service.json examples/ && \
-    ldd lib/asterisk/modules/app_rpt_advanced.so
-ENV RPT_TEST_MODULE_DIR=/opt/rpt-testing/lib/asterisk/modules
-CMD ["sh", "-ec", "python3 tests/test_rust_asterisk_lifecycle.py && python3 tests/test_asterisk_integration.py && python3 tests/test_link_integration.py"]
+    printf '%s\n' "${module%/*}" > .module-directory && \
+    links="$(ldd "$module")" && printf '%s\n' "$links" && \
+    ! printf '%s\n' "$links" | grep -q '=> not found'
+CMD ["sh", "-ec", "RPT_TEST_MODULE_DIR=$(cat .module-directory) && export RPT_TEST_MODULE_DIR && python3 tests/test_rust_asterisk_lifecycle.py && python3 tests/test_asterisk_integration.py && python3 tests/test_link_integration.py"]
