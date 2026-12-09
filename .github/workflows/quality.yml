@@ -28,7 +28,7 @@ jobs:
       - name: Check formatting, analysis, and documentation concurrently
         run: make -j3 quality
   platforms:
-    name: Native ${{ matrix.task }} (${{ matrix.arch }})
+    name: ${{ matrix.task == 'verify' && format('platforms ({0})', matrix.arch) || format('Native package ({0})', matrix.arch) }}
     needs: independent
     strategy:
       fail-fast: false
