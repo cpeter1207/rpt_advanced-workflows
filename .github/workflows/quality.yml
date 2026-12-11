@@ -54,6 +54,7 @@ jobs:
       - name: Install the native Sofia packages
         uses: cpeter1207/rpt_advanced-workflows/.github/actions/package-release-sofia@main
       - name: Verify target architecture
+        id: native-architecture
         env:
           EXPECTED_ARCH: ${{ matrix.arch }}
         run: test "$(dpkg --print-architecture)" = "$EXPECTED_ARCH"
@@ -62,9 +63,16 @@ jobs:
         uses: cpeter1207/rpt_advanced-workflows/.github/actions/resource-report@main
         with:
           label: platform-verify-debian13-${{ matrix.arch }}
-          command: make platform-verify
-      - name: Package with resource observations
+          command: make --assume-old=distcheck platform-verify
+      # Check the source archive before dpkg generates files below debian/.
+      - name: Check the extracted source archive
         if: ${{ matrix.task == 'package' }}
+        uses: cpeter1207/rpt_advanced-workflows/.github/actions/resource-report@main
+        with:
+          label: source-archive-debian13-${{ matrix.arch }}
+          command: make distcheck
+      - name: Package with resource observations
+        if: ${{ !cancelled() && matrix.task == 'package' && steps.native-architecture.outcome == 'success' }}
         uses: cpeter1207/rpt_advanced-workflows/.github/actions/resource-report@main
         with:
           label: packaging-debian13-${{ matrix.arch }}

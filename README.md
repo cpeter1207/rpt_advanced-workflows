@@ -166,8 +166,12 @@ RPTADV_CONTAINER_PROFILE=constrained tools/run-in-quality-container.sh \
 ## Automated performance and memory reports
 
 Every full controller pull-request gate now attaches `resources-platform-verify-debian13-{amd64,arm64}`,
-`resources-packaging-debian13-{amd64,arm64}`, and
+`resources-packaging-debian13-{amd64,arm64}`,
+`resources-source-archive-debian13-{amd64,arm64}`, and
 `resources-coverage-debian13-amd64`, with a readable GitHub job summary.
+Both native package lanes check the extracted source archive before running
+Debian packaging and alongside the native test lanes. Local
+`make platform-verify` still runs the archive check itself.
 Each artifact contains `report.md`, versioned `report.json`, the original
 `command.log`, and any test lifecycle snapshots. Failed commands still produce
 reports and keep their original failure status. The suite is unchanged: reports
