@@ -7,6 +7,16 @@ on:
         type: string
         required: false
         default: ''
+      defaults_arm64_review_only:
+        description: Only build the unpublished ARM64 defaults migration candidate; no quality gate result.
+        type: boolean
+        required: false
+        default: false
+      defaults_review_tools_ref:
+        description: Exact workflows commit containing the temporary QA scripts
+        type: string
+        required: false
+        default: ''
 permissions:
   contents: read
 jobs:
@@ -33,14 +43,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arch: [amd64, arm64]
-        task: [verify, package]
-        include:
-          - arch: amd64
-            runner: ubuntu-24.04
-          - arch: arm64
-            runner: ubuntu-24.04-arm
-    runs-on: ${{ matrix.runner }}
+        arch: ${{ inputs.defaults_arm64_review_only && fromJSON('["arm64"]') || fromJSON('["amd64","arm64"]') }}
+        task: ${{ inputs.defaults_arm64_review_only && fromJSON('["package"]') || fromJSON('["verify","package"]') }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     container: ghcr.io/cpeter1207/rpt-advanced-quality-debian13:latest
     steps:
       - uses: actions/checkout@v7
@@ -69,7 +74,90 @@ jobs:
         with:
           label: packaging-debian13-${{ matrix.arch }}
           command: env DEB_BUILD_OPTIONS=nocheck dpkg-buildpackage -us -uc -b
+      - name: Stage ARM64 defaults migration review artifacts
+        id: defaults-candidate
+        if: matrix.task == 'package' && matrix.arch == 'arm64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! grep -q '^[[:space:]]*rpt-advanced-defaults (' debian/control; then exit 0; fi
+          mkdir -p defaults-arm64-candidate
+          for name in rpt-advanced rpt-advanced-cli librptadv-product3 librptadv-file-adapter2 \
+            librptadv-speech-adapter2 librptadv-control-standalone-adapter1 \
+            librptadv-resolver-adapter1 librptadv-jitter-adapter1; do
+            packages=(../"${name}"_*_arm64.deb)
+            [[ ${#packages[@]} == 1 && -f "${packages[0]}" ]]
+            cp -- "${packages[0]}" defaults-arm64-candidate/
+          done
+          cp -- sofia-packages/libsofia-sip-ua0_*_arm64.deb defaults-arm64-candidate/
+          git rev-parse HEAD > defaults-arm64-candidate/source-commit.txt
+          (cd defaults-arm64-candidate && sha256sum ./*.deb source-commit.txt > SHA256SUMS)
+          echo 'ready=true' >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        if: steps.defaults-candidate.outputs.ready == 'true'
+        with:
+          name: defaults-arm64-candidate
+          path: defaults-arm64-candidate/
+          if-no-files-found: error
+          retention-days: 7
+  defaults-image-review:
+    name: Disposable ARM64 defaults migration
+    if: inputs.defaults_arm64_review_only
+    needs: platforms
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 55
+    steps:
+      - name: Check migration review refs
+        env:
+          TOOLS_REF: ${{ inputs.defaults_review_tools_ref }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_EVENT_NAME" == workflow_dispatch &&
+             "$GITHUB_REF_NAME" == codex/defaults-qa-* &&
+             "$TOOLS_REF" =~ ^[a-f0-9]{40}$ ]]
+      - uses: actions/checkout@v7
+        with:
+          repository: cpeter1207/rpt_advanced-workflows
+          ref: ${{ inputs.defaults_review_tools_ref }}
+          path: review-tools
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: cpeter1207/rpt-advanced-sd-image
+          ref: image-4-1
+          path: sd-source
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: cpeter1207/rpt-advanced-defaults
+          ref: 62ec55ae64487939c87224b0369372bd4d07e06b
+          path: defaults-source
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: defaults-arm64-candidate
+          path: candidate
+      - name: Install native ARM64 review tools
+        run: |
+          sudo apt-get -q update
+          sudo apt-get -q install -y --no-install-recommends cloud-guest-utils \
+            e2fsprogs qemu-system-arm openssh-client curl xz-utils gnupg dpkg-dev
+      - name: Test real signed migration without publishing
+        env:
+          SOURCE_COMMIT: ${{ inputs.code_ref || github.sha }}
+        run: |
+          bash review-tools/tools/defaults-acceptance/run-image-review.sh \
+            sd-source candidate defaults-source "$SOURCE_COMMIT" defaults-appliance-review
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: defaults-arm64-appliance-review
+          path: defaults-appliance-review/
+          if-no-files-found: ignore
+          retention-days: 7
   coverage:
+    if: ${{ !inputs.defaults_arm64_review_only }}
     needs: independent
     runs-on: ubuntu-24.04
     container: ghcr.io/cpeter1207/rpt-advanced-quality-debian13:latest
@@ -104,7 +192,7 @@ jobs:
           if-no-files-found: error
   required:
     name: Required quality gate
-    if: always()
+    if: always() && !inputs.defaults_arm64_review_only
     needs: [independent, platforms, coverage]
     runs-on: ubuntu-24.04
     steps:

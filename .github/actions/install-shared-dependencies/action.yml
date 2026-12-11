@@ -68,6 +68,28 @@ runs:
         apt-get "${options[@]}" download "${released_usb[@]}" \
           librptadvremote1 librptadv-hamlib-adapter1 \
           librptadv-rnnoise-adapter1 librptadv-rnnoise-adapter-dev librnnoise0
+        # Defaults are an independently versioned data package, not a native ABI pin.
+        if grep -q '^[[:space:]]*rpt-advanced-defaults (' "$GITHUB_WORKSPACE/debian/control"; then
+          candidate="$GITHUB_WORKSPACE/.github/defaults-candidate"
+          if [[ -f "$candidate" ]]; then
+            # Only a candidate gate may deliberately validate an unpublished catalog.
+            [[ "$GITHUB_REF_TYPE" != tag && "$GITHUB_REF_NAME" != main ]]
+            read -r revision version extra < "$candidate"
+            [[ "$revision" =~ ^[a-f0-9]{40}$ && "$version" =~ ^1\.[0-9]+\.[0-9]+-[0-9]+$ && -z "$extra" ]]
+            git init -q "$temporary/defaults"
+            git -C "$temporary/defaults" fetch -q --depth=1 \
+              https://github.com/cpeter1207/rpt-advanced-defaults.git "$revision"
+            git -C "$temporary/defaults" checkout -q --detach FETCH_HEAD
+            test "$(git -C "$temporary/defaults" rev-parse HEAD)" = "$revision"
+            bash "$temporary/defaults/build-package.sh" "$version" "$directory"
+          else
+            apt-get "${options[@]}" download rpt-advanced-defaults
+          fi
+          packages=("$directory"/rpt-advanced-defaults_*_all.deb)
+          [[ ${#packages[@]} == 1 && -f "${packages[0]}" ]]
+          test "$(dpkg-deb -f "${packages[0]}" Package)" = rpt-advanced-defaults
+          test "$(dpkg-deb -f "${packages[0]}" Architecture)" = all
+        fi
         # Candidate radio sources need the released RNNoise development surface.
         # Bootstrap uses the same signed index and retains the matching runtime pair.
         mkdir -p "$directory/bootstrap"
