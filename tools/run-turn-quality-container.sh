@@ -32,6 +32,7 @@ if [ -n "$reviewer" ]; then
 	for package in dependencies/packages/*.deb; do
 		dpkg-deb -x "$package" "$sdk"
 	done
+	stage_loopback_defaults "$sdk" "$work/input"
 	set -- "$@" /fixture/product-reviewer "$workspace/build/rpt-advanced" \
 		"$workspace/tests/managed_station_fixture/run_reviews.py"
 	set -- --env "RPT_ADVANCED_LIBDIR=$workspace/build" \
