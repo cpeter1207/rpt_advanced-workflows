@@ -1,177 +1,45 @@
-name: Focused Rust verification
-run-name: Focused ${{ inputs.check }} / ${{ inputs.package }} / ${{ inputs.code_ref }}
+name: Codec package reproduction pilot
+run-name: Native amd64 codec reproduction
 on:
   workflow_dispatch:
-    inputs:
-      code_ref:
-        description: Exact 40-character rpt_advanced commit SHA.
-        type: string
-        required: true
-      check:
-        description: Run focused verification or an isolated compiler-cache trial.
-        type: choice
-        options: [tests, preflight, rustdoc, coverage, integration, compiler-cache]
-        default: tests
-      cache_mode:
-        description: Compiler cache trial phase (ignored for other checks).
-        type: choice
-        options: ['off', seed, warm]
-        default: 'off'
-      cache_trial:
-        description: Unique trial name; reuse it for the off, seed and warm runs.
-        type: string
-        default: ''
-      package:
-        description: Rust package to test or document.
-        type: choice
-        options:
-          - rpt-advanced-core
-          - rptadv-product
-          - rpt-advanced-standalone
-          - rptadv-asterisk-adapter
-          - rptadv-jitter-adapter
-          - rptadv-file-adapter
-          - rptadv-speech-adapter
-        default: rpt-advanced-core
-      test_filter:
-        description: Optional Rust test name or module path; empty runs the package tests.
-        type: string
-        default: ''
 permissions:
   contents: read
 jobs:
-  focused:
+  reproduce:
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ inputs.check == 'compiler-cache' && 55 || 30 }}
-    container: ghcr.io/cpeter1207/rpt-advanced-quality-debian13:latest
-    env:
-      CODE_REF: ${{ inputs.code_ref }}
-      CHECK: ${{ inputs.check }}
-      PACKAGE: ${{ inputs.package }}
-      TEST_FILTER: ${{ inputs.test_filter }}
-      CACHE_MODE: ${{ inputs.cache_mode }}
-      CACHE_TRIAL: ${{ inputs.cache_trial }}
+    timeout-minutes: 25
+    container:
+      image: ghcr.io/cpeter1207/rpt-advanced-quality-debian13@sha256:c3800ed0094d0d01284b70481d3189a76044042b2900594115db2e2a41f2d0fa
     steps:
-      - name: Validate selection
-        shell: bash
-        run: |
-          set -euo pipefail
-          [[ "$CODE_REF" =~ ^[0-9a-f]{40}$ ]]
-          [[ "$TEST_FILTER" =~ ^[A-Za-z0-9_:]*$ ]]
-          case "$CHECK" in tests|preflight|rustdoc|coverage|integration|compiler-cache) ;; *) exit 1 ;; esac
-          if [[ "$CHECK" == compiler-cache ]]; then
-            [[ "$CACHE_TRIAL" =~ ^[a-z0-9-]{1,32}$ && -z "$TEST_FILTER" ]]
-            case "$CACHE_MODE" in off|seed|warm) ;; *) exit 1 ;; esac
-          fi
-          case "$PACKAGE" in rpt-advanced-core|rptadv-product|rpt-advanced-standalone|rptadv-asterisk-adapter|rptadv-jitter-adapter|rptadv-file-adapter|rptadv-speech-adapter) ;; *) exit 1 ;; esac
       - uses: actions/checkout@v7
         with:
-          repository: cpeter1207/rpt_advanced
-          ref: ${{ inputs.code_ref }}
           persist-credentials: false
-      - name: Verify source revision
-        run: test "$(git -c safe.directory="$GITHUB_WORKSPACE" rev-parse HEAD)" = "$CODE_REF"
-      - name: Install ABI-matched shared dependencies
-        uses: cpeter1207/rpt_advanced-workflows/.github/actions/install-shared-dependencies@main
+      - uses: actions/checkout@v7
         with:
-          install: 'true'
-      - name: Install the native Sofia packages for the compiler trial
-        if: inputs.check == 'compiler-cache'
-        uses: cpeter1207/rpt_advanced-workflows/.github/actions/package-release-sofia@main
-      - name: Fingerprint the compiler cache trial
-        if: inputs.check == 'compiler-cache'
-        id: compiler-cache
+          repository: cpeter1207/rptadv-codec-adapters
+          ref: f8cb12dfb25595ab1e4c0a26dd548f5d833c7e01
+          path: pinned-codec
+          persist-credentials: false
+      - name: Install only the pinned codec source's signed Debian build prerequisites
         shell: bash
         run: |
           set -euo pipefail
-          apt-get install -y --no-install-recommends sccache
-          fingerprint=$(
-            {
-              printf '%s\n' "$CODE_REF" "$GITHUB_WORKSPACE"
-              rustc -vV
-              sccache --version
-              dpkg-query -W -f='${binary:Package}=${Version}\n' | LC_ALL=C sort
-              sha256sum Cargo.lock rust/sherpa-speech/Cargo.lock .github/dependencies.json dependencies/packages/*.deb
-            } | sha256sum | cut -d ' ' -f 1
-          )
-          printf 'key=rpt-sccache-pilot-v1-%s-%s-%s\n' "$RUNNER_ARCH" "$CACHE_TRIAL" "$fingerprint" >> "$GITHUB_OUTPUT"
-          printf 'SCCACHE_DIR=%s/.work/compiler-cache\nSCCACHE_CACHE_SIZE=1G\n' "$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
-      - name: Restore the exact seeded compiler cache
-        if: inputs.check == 'compiler-cache' && inputs.cache_mode == 'warm'
-        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
-        with:
-          path: .work/compiler-cache
-          key: ${{ steps.compiler-cache.outputs.key }}
-          fail-on-cache-miss: true
-      - name: Compile native release and test profiles without running tests
-        if: inputs.check == 'compiler-cache'
-        uses: cpeter1207/rpt_advanced-workflows/.github/actions/resource-report@main
-        with:
-          label: compiler-cache-${{ inputs.cache_trial }}-${{ inputs.cache_mode }}
-          command: |
-            set -euo pipefail
-            export CARGO_TARGET_DIR="$PWD/target/compiler-cache-pilot"
-            test ! -d "$CARGO_TARGET_DIR"
-            unset RUSTC_WRAPPER
-            export CARGO_INCREMENTAL=0
-            if [[ "$CACHE_MODE" != off ]]; then
-              export RUSTC_WRAPPER=sccache
-              sccache --start-server
-              sccache --zero-stats
-            fi
-            make rust-build
-            export LIBRARY_PATH="$CARGO_TARGET_DIR/release${LIBRARY_PATH:+:$LIBRARY_PATH}"
-            export LD_LIBRARY_PATH="$PWD/build${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-            export RPT_ADVANCED_LIBDIR="$PWD/build"
-            cargo test --locked --workspace --no-run
-      - name: Record compiler cache statistics
-        if: ${{ !cancelled() && steps.compiler-cache.outcome == 'success' && inputs.cache_mode != 'off' }}
-        run: sccache --show-stats && sccache --stop-server
-      - name: Save the seeded compiler cache
-        if: inputs.check == 'compiler-cache' && inputs.cache_mode == 'seed'
-        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
-        with:
-          path: .work/compiler-cache
-          key: ${{ steps.compiler-cache.outputs.key }}
-      - name: Run selected verification
-        if: inputs.check != 'compiler-cache'
+          test "$(dpkg --print-architecture)" = amd64
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y ca-certificates curl git gnupg jq build-essential devscripts equivs
+          cd pinned-codec
+          mk-build-deps --install --remove --tool 'apt-get -y --no-install-recommends' debian/control
+      - name: Test real archive matching without and, if necessary, with scoped Rust path remap
         shell: bash
         run: |
           set -euo pipefail
-          export LIBRARY_PATH="$PWD/target/release${LIBRARY_PATH:+:$LIBRARY_PATH}"
-          export LD_LIBRARY_PATH="$PWD/build${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-          export RPT_ADVANCED_LIBDIR="$PWD/build"
-          case "$CHECK" in
-            integration) env -u RPT_ADVANCED_LIBDIR make integration ;;
-            preflight) make -j2 lint static-analysis ;;
-            rustdoc) RUSTDOCFLAGS='-D warnings' cargo doc --locked -p "$PACKAGE" --no-deps ;;
-            coverage)
-              # Diagnostic report for the selected tests, not full-gate acceptance.
-              export RUSTUP_TOOLCHAIN=nightly-2025-06-24
-              export CARGO_TARGET_DIR="$PWD/target/focused-coverage"
-              export CARGO_LLVM_COV_TARGET_DIR="$CARGO_TARGET_DIR"
-              eval "$(cargo llvm-cov show-env --branch --export-prefix)"
-              cargo llvm-cov clean --workspace
-              if [[ "$PACKAGE" != rpt-advanced-core ]]; then make rust-build; fi
-              export LIBRARY_PATH="$CARGO_TARGET_DIR/release${LIBRARY_PATH:+:$LIBRARY_PATH}"
-              selected=$(cargo test --locked --release -p "$PACKAGE" "$TEST_FILTER" -- --list)
-              grep -q ': test$' <<< "$selected"
-              test_status=0
-              cargo test --locked --release -p "$PACKAGE" "$TEST_FILTER" || test_status=$?
-              mkdir -p build/coverage
-              cargo llvm-cov report --release --json --output-path build/coverage/focused.json
-              exit "$test_status"
-              ;;
-            tests)
-              if [[ "$PACKAGE" != rpt-advanced-core ]]; then make rust-build; fi
-              selected=$(cargo test --locked -p "$PACKAGE" "$TEST_FILTER" -- --list)
-              grep -q ': test$' <<< "$selected"
-              cargo test --locked -p "$PACKAGE" "$TEST_FILTER"
-              ;;
-          esac
+          export PATH="/opt/cargo/bin:/opt/rpt-advanced-quality/bin:/opt/usbradioplus-quality/bin:$PATH"
+          bash tools/codec-real-package-repro-pilot.sh pinned-codec .work/codec-repro
       - uses: actions/upload-artifact@v7
-        if: always() && inputs.check == 'coverage'
+        if: always()
         with:
-          name: focused-coverage-${{ inputs.package }}
-          path: build/coverage/focused.json
-          if-no-files-found: warn
+          name: codec-real-package-repro-amd64
+          path: .work/codec-repro/
+          include-hidden-files: true
+          retention-days: 3
