@@ -79,13 +79,19 @@ class FocusedCoverage(unittest.TestCase):
         self.assertIn("workflow_dispatch:", source)
         self.assertNotIn("restore-keys:", source)
         self.assertIn("fail-on-cache-miss: true", source)
-        self.assertIn("inputs.cache_mode == 'seed'", source)
-        self.assertIn("inputs.cache_mode == 'warm'", source)
+        self.assertIn("inputs.cache_mode == 'paired'", source)
+        self.assertIn("command: *native-compile", source)
+        self.assertIn("steps.compiler-warm.outcome == 'success'", source)
+        self.assertLess(
+            source.index("Remove only generated outputs"),
+            source.index("Restore the exact seeded compiler cache"),
+        )
+        self.assertIn("RPTADV_SHERPA_ASSET_CACHE", source)
         self.assertIn("path: .work/compiler-cache", source)
         self.assertIn("unset RUSTC_WRAPPER", source)
         self.assertIn("export CARGO_INCREMENTAL=0", source)
         self.assertIn("cargo test --locked --workspace --no-run", source)
-        self.assertIn("rpt-sccache-pilot-v1", source)
+        self.assertIn("rpt-sccache-pilot-v2", source)
         self.assertNotIn("path: target", source)
 
     def test_changed_adapter_packages_can_be_measured_separately(self):

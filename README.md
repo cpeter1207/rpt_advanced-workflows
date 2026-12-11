@@ -166,18 +166,18 @@ RPTADV_CONTAINER_PROFILE=constrained tools/run-in-quality-container.sh \
 ## Manual compiler-cache trial
 
 In **Focused Rust verification**, choose `compiler-cache` and one exact,
-previously validated controller commit. Run `off` and `seed` with a new
-`cache_trial` name, then run `warm` with that same name, repository branch
-and commit after the seed succeeds. All three runs use a fresh Cargo target
-directory and compile the native release and test profiles without running
-tests. This is not a quality gate and does not exercise instrumented coverage.
+previously validated controller commit. Choose `paired` to measure a cold
+and warm compile in one job, or `off` for a compile without sccache.
+Neither runs tests or changes the production quality gate.
 
-Compare the three resource-report elapsed times, time to restore/save on the
-GitHub job timeline, and the sccache hits/misses in seed and warm logs. The
-cache contains only bounded compiler outputs and is scoped to the exact trial,
-controller commit, toolchain, workspace path and installed ABI inputs. A
-missing or mismatched warm cache fails instead of silently timing a cold run.
-Do not include coverage profile files or entire build directories in it.
+Paired phases use the same runner and installed dependency bytes, including
+candidate packages that may not rebuild reproducibly across jobs. Cargo source
+and checksummed speech assets are fetched before timing. The job discards
+generated output and restores only compiler objects from an exact run-local
+GitHub Actions cache key. A cache miss fails instead of producing an
+unlabelled cold comparison. Compare each resource-report elapsed time, the
+GitHub cache save/restore times, and sccache's hit/miss counts. Never cache
+whole build trees or coverage profiles.
 
 ## Automated performance and memory reports
 

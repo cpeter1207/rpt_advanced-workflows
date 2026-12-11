@@ -13,12 +13,12 @@ on:
         options: [tests, preflight, rustdoc, coverage, integration, compiler-cache]
         default: tests
       cache_mode:
-        description: Compiler cache trial phase (ignored for other checks).
+        description: Compiler cache comparison (ignored for other checks).
         type: choice
-        options: ['off', seed, warm]
+        options: ['off', paired]
         default: 'off'
       cache_trial:
-        description: Unique trial name; reuse it for the off, seed and warm runs.
+        description: A short label for the run and its timing artifacts.
         type: string
         default: ''
       package:
@@ -61,7 +61,7 @@ jobs:
           case "$CHECK" in tests|preflight|rustdoc|coverage|integration|compiler-cache) ;; *) exit 1 ;; esac
           if [[ "$CHECK" == compiler-cache ]]; then
             [[ "$CACHE_TRIAL" =~ ^[a-z0-9-]{1,32}$ && -z "$TEST_FILTER" ]]
-            case "$CACHE_MODE" in off|seed|warm) ;; *) exit 1 ;; esac
+            case "$CACHE_MODE" in off|paired) ;; *) exit 1 ;; esac
           fi
           case "$PACKAGE" in rpt-advanced-core|rptadv-product|rpt-advanced-standalone|rptadv-asterisk-adapter|rptadv-jitter-adapter|rptadv-file-adapter|rptadv-speech-adapter) ;; *) exit 1 ;; esac
       - uses: actions/checkout@v7
@@ -94,21 +94,29 @@ jobs:
               sha256sum Cargo.lock rust/sherpa-speech/Cargo.lock .github/dependencies.json dependencies/packages/*.deb
             } | sha256sum | cut -d ' ' -f 1
           )
-          printf 'key=rpt-sccache-pilot-v1-%s-%s-%s\n' "$RUNNER_ARCH" "$CACHE_TRIAL" "$fingerprint" >> "$GITHUB_OUTPUT"
+          printf 'key=rpt-sccache-pilot-v2-%s-%s-%s-%s-%s\n' "$RUNNER_ARCH" "$CACHE_TRIAL" "$fingerprint" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
           printf 'SCCACHE_DIR=%s/.work/compiler-cache\nSCCACHE_CACHE_SIZE=1G\n' "$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
-      - name: Restore the exact seeded compiler cache
-        if: inputs.check == 'compiler-cache' && inputs.cache_mode == 'warm'
-        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
-        with:
-          path: .work/compiler-cache
-          key: ${{ steps.compiler-cache.outputs.key }}
-          fail-on-cache-miss: true
+      - name: Fetch locked compiler inputs before timing either phase
+        if: inputs.check == 'compiler-cache'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo fetch --locked
+          cargo fetch --locked --manifest-path rust/sherpa-speech/Cargo.toml
+          archives="$RUNNER_TEMP/rptadv-pilot-sherpa-archives"
+          RPTADV_SHERPA_ASSET_CACHE="$archives" \
+            sh debian/prepare-sherpa-assets.sh "$RUNNER_TEMP/rptadv-pilot-sherpa-prefetch"
+          {
+            printf 'CARGO_NET_OFFLINE=true\n'
+            printf 'RPTADV_SHERPA_ASSET_CACHE=%s\n' "$archives"
+          } >> "$GITHUB_ENV"
       - name: Compile native release and test profiles without running tests
+        id: compiler-cold
         if: inputs.check == 'compiler-cache'
         uses: cpeter1207/rpt_advanced-workflows/.github/actions/resource-report@main
         with:
-          label: compiler-cache-${{ inputs.cache_trial }}-${{ inputs.cache_mode }}
-          command: |
+          label: compiler-cache-${{ inputs.cache_trial }}-${{ inputs.cache_mode == 'paired' && 'seed' || 'off' }}
+          command: &native-compile |
             set -euo pipefail
             export CARGO_TARGET_DIR="$PWD/target/compiler-cache-pilot"
             test ! -d "$CARGO_TARGET_DIR"
@@ -124,15 +132,47 @@ jobs:
             export LD_LIBRARY_PATH="$PWD/build${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
             export RPT_ADVANCED_LIBDIR="$PWD/build"
             cargo test --locked --workspace --no-run
-      - name: Record compiler cache statistics
-        if: ${{ !cancelled() && steps.compiler-cache.outcome == 'success' && inputs.cache_mode != 'off' }}
+      - name: Record initial compiler cache statistics and stop the server
+        if: steps.compiler-cold.outcome == 'success' && inputs.cache_mode == 'paired'
+        shell: bash
         run: sccache --show-stats && sccache --stop-server
       - name: Save the seeded compiler cache
-        if: inputs.check == 'compiler-cache' && inputs.cache_mode == 'seed'
+        if: inputs.check == 'compiler-cache' && inputs.cache_mode == 'paired'
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: .work/compiler-cache
           key: ${{ steps.compiler-cache.outputs.key }}
+      - name: Remove only generated outputs before the warm compile
+        if: inputs.check == 'compiler-cache' && inputs.cache_mode == 'paired'
+        shell: bash
+        run: |
+          set -euo pipefail
+          workspace=$(pwd -P)
+          test "$workspace" = "$(realpath "$GITHUB_WORKSPACE")"
+          test "$SCCACHE_DIR" = "$GITHUB_WORKSPACE/.work/compiler-cache"
+          for path in .work/compiler-cache target/compiler-cache-pilot build; do
+            test -d "$path"
+            test "$(realpath "$path")" = "$workspace/$path"
+            rm -rf -- "$workspace/$path"
+          done
+      - name: Restore the exact seeded compiler cache
+        if: inputs.check == 'compiler-cache' && inputs.cache_mode == 'paired'
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: .work/compiler-cache
+          key: ${{ steps.compiler-cache.outputs.key }}
+          fail-on-cache-miss: true
+      - name: Compile the same profiles with the restored cache
+        id: compiler-warm
+        if: inputs.check == 'compiler-cache' && inputs.cache_mode == 'paired'
+        uses: cpeter1207/rpt_advanced-workflows/.github/actions/resource-report@main
+        with:
+          label: compiler-cache-${{ inputs.cache_trial }}-warm
+          command: *native-compile
+      - name: Record warm compiler cache statistics and stop the server
+        if: steps.compiler-warm.outcome == 'success'
+        shell: bash
+        run: sccache --show-stats && sccache --stop-server
       - name: Run selected verification
         if: inputs.check != 'compiler-cache'
         shell: bash
