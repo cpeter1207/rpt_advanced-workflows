@@ -1,0 +1,27 @@
+--- a/packaging/external/build.py
++++ b/packaging/external/build.py
+@@ -107,6 +107,16 @@
+                 check=True,
+             )
+         build = temporary / "build"
++        configure_env = None
++        if args.backend in {"bcg729", "dialogic", "spandsp"}:
++            stable = "/usr/src/rptadv-codec-adapters"
++            configure_env = dict(os.environ)
++            existing = configure_env.get("CFLAGS", "")
++            configure_env["CFLAGS"] = (
++                f"{existing} -ffile-prefix-map={ROOT}={stable}"
++                f" -ffile-prefix-map={temporary}={stable}/vendor/{args.backend}"
++            ).strip()
++            print(f"{args.backend}: CFLAGS={configure_env['CFLAGS']}", flush=True)
+         subprocess.run(
+             [
+                 "cmake",
+@@ -121,6 +131,7 @@
+                 "-DCMAKE_BUILD_TYPE=Release",
+                 "-DCMAKE_POLICY_VERSION_MINIMUM=3.5",
+             ],
++            env=configure_env,
+             check=True,
+         )
+         subprocess.run(

@@ -1,5 +1,5 @@
 name: Codec package reproduction pilot
-run-name: Native amd64 codec reproduction
+run-name: Native amd64 codec prefix reproducibility
 on:
   workflow_dispatch:
 permissions:
@@ -7,7 +7,7 @@ permissions:
 jobs:
   reproduce:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 15
     container:
       image: ghcr.io/cpeter1207/rpt-advanced-quality-debian13@sha256:c3800ed0094d0d01284b70481d3189a76044042b2900594115db2e2a41f2d0fa
     steps:
@@ -30,16 +30,16 @@ jobs:
           apt-get install -y ca-certificates curl git gnupg jq build-essential devscripts equivs
           cd pinned-codec
           mk-build-deps --install --remove --tool 'apt-get -y --no-install-recommends' debian/control
-      - name: Test real archive matching without and, if necessary, with scoped Rust path remap
+      - name: Compare two clean Rust and C remapped package builds
         shell: bash
         run: |
           set -euo pipefail
           export PATH="/opt/cargo/bin:/opt/rpt-advanced-quality/bin:/opt/usbradioplus-quality/bin:$PATH"
-          bash tools/codec-real-package-repro-pilot.sh pinned-codec .work/codec-repro
+          bash tools/codec-real-package-repro-native-followup.sh pinned-codec .work/codec-repro
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: codec-real-package-repro-amd64
+          name: codec-native-prefix-map-repro-amd64
           path: .work/codec-repro/
           include-hidden-files: true
           retention-days: 3
