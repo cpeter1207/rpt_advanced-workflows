@@ -1,103 +1,106 @@
-name: Focused Rust verification
-run-name: Focused ${{ inputs.check }} / ${{ inputs.package }} / ${{ inputs.code_ref }}
+name: ARM64 source archive placement pilot
+run-name: Cold ARM64 source archive and original package checks
 on:
   workflow_dispatch:
-    inputs:
-      code_ref:
-        description: Exact 40-character rpt_advanced commit SHA.
-        type: string
-        required: true
-      check:
-        description: Run focused tests, host integration, coverage diagnostics, fast checks, or docs.
-        type: choice
-        options: [tests, preflight, rustdoc, coverage, integration]
-        default: tests
-      package:
-        description: Rust package to test or document.
-        type: choice
-        options:
-          - rpt-advanced-core
-          - rptadv-product
-          - rpt-advanced-standalone
-          - rptadv-asterisk-adapter
-          - rptadv-jitter-adapter
-          - rptadv-file-adapter
-          - rptadv-speech-adapter
-        default: rpt-advanced-core
-      test_filter:
-        description: Optional Rust test name or module path; empty runs the package tests.
-        type: string
-        default: ''
 permissions:
   contents: read
 jobs:
-  focused:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    container: ghcr.io/cpeter1207/rpt-advanced-quality-debian13:latest
-    env:
-      CODE_REF: ${{ inputs.code_ref }}
-      CHECK: ${{ inputs.check }}
-      PACKAGE: ${{ inputs.package }}
-      TEST_FILTER: ${{ inputs.test_filter }}
+  archive-package:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    container: ghcr.io/cpeter1207/rpt-advanced-quality-debian13@sha256:3ff6153d99b045d9a5a067d84fdcd346e2faf88b6c8c50bc59696faabf9bbeb9
     steps:
-      - name: Validate selection
-        shell: bash
-        run: |
-          set -euo pipefail
-          [[ "$CODE_REF" =~ ^[0-9a-f]{40}$ ]]
-          [[ "$TEST_FILTER" =~ ^[A-Za-z0-9_:]*$ ]]
-          case "$CHECK" in tests|preflight|rustdoc|coverage|integration) ;; *) exit 1 ;; esac
-          case "$PACKAGE" in rpt-advanced-core|rptadv-product|rpt-advanced-standalone|rptadv-asterisk-adapter|rptadv-jitter-adapter|rptadv-file-adapter|rptadv-speech-adapter) ;; *) exit 1 ;; esac
       - uses: actions/checkout@v7
         with:
           repository: cpeter1207/rpt_advanced
-          ref: ${{ inputs.code_ref }}
+          ref: beb9a93c675521fade0124c0e9e7f08408997013
           persist-credentials: false
-      - name: Verify source revision
-        run: test "$(git -c safe.directory="$GITHUB_WORKSPACE" rev-parse HEAD)" = "$CODE_REF"
-      - name: Install ABI-matched shared dependencies
-        uses: cpeter1207/rpt_advanced-workflows/.github/actions/install-shared-dependencies@main
+      - uses: actions/checkout@v7
         with:
-          install: 'true'
-      - name: Run selected verification
+          repository: cpeter1207/rpt_advanced-workflows
+          ref: 7f752bf7ecefa841660d4f937db136a91be736aa
+          path: .work/pilot-workflows
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: cpeter1207/rptadv-shared-library-workflows
+          ref: eeabab3d51727eb12c5b70e80d660c3421763776
+          path: .work/pilot-candidates
+          persist-credentials: false
+      - name: Freeze the original signed dependency installer inputs
         shell: bash
         run: |
           set -euo pipefail
-          export LIBRARY_PATH="$PWD/target/release${LIBRARY_PATH:+:$LIBRARY_PATH}"
-          export LD_LIBRARY_PATH="$PWD/build${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-          export RPT_ADVANCED_LIBDIR="$PWD/build"
-          case "$CHECK" in
-            integration) env -u RPT_ADVANCED_LIBDIR make integration ;;
-            preflight) make -j2 lint static-analysis ;;
-            rustdoc) RUSTDOCFLAGS='-D warnings' cargo doc --locked -p "$PACKAGE" --no-deps ;;
-            coverage)
-              # Diagnostic report for the selected tests, not full-gate acceptance.
-              export RUSTUP_TOOLCHAIN=nightly-2025-06-24
-              export CARGO_TARGET_DIR="$PWD/target/focused-coverage"
-              export CARGO_LLVM_COV_TARGET_DIR="$CARGO_TARGET_DIR"
-              eval "$(cargo llvm-cov show-env --branch --export-prefix)"
-              cargo llvm-cov clean --workspace
-              if [[ "$PACKAGE" != rpt-advanced-core ]]; then make rust-build; fi
-              export LIBRARY_PATH="$CARGO_TARGET_DIR/release${LIBRARY_PATH:+:$LIBRARY_PATH}"
-              selected=$(cargo test --locked --release -p "$PACKAGE" "$TEST_FILTER" -- --list)
-              grep -q ': test$' <<< "$selected"
-              test_status=0
-              cargo test --locked --release -p "$PACKAGE" "$TEST_FILTER" || test_status=$?
-              mkdir -p build/coverage
-              cargo llvm-cov report --release --json --output-path build/coverage/focused.json
-              exit "$test_status"
-              ;;
-            tests)
-              if [[ "$PACKAGE" != rpt-advanced-core ]]; then make rust-build; fi
-              selected=$(cargo test --locked -p "$PACKAGE" "$TEST_FILTER" -- --list)
-              grep -q ': test$' <<< "$selected"
-              cargo test --locked -p "$PACKAGE" "$TEST_FILTER"
-              ;;
-          esac
-      - uses: actions/upload-artifact@v7
-        if: always() && inputs.check == 'coverage'
+          test "$(git rev-parse HEAD)" = beb9a93c675521fade0124c0e9e7f08408997013
+          test "$(git -C .work/pilot-workflows rev-parse HEAD)" = 7f752bf7ecefa841660d4f937db136a91be736aa
+          test "$(git -C .work/pilot-candidates rev-parse HEAD)" = eeabab3d51727eb12c5b70e80d660c3421763776
+          test "$(dpkg --print-architecture)" = arm64
+          python3 - <<'PY'
+          from pathlib import Path
+
+          snapshot = "46f7c6382c7483571a8df42b7972829073882b29"
+
+          def replace_exact(file, old, new):
+              text = file.read_text()
+              if text.count(old) != 1:
+                  raise ValueError(f"unexpected pinned route in {file}")
+              file.write_text(text.replace(old, new))
+
+          path = Path(".work/pilot-workflows/.github/actions/install-shared-dependencies/action.yml")
+          replace_exact(path, "cpeter1207/rptadv-shared-library-workflows/actions/install-candidate-dependencies@main",
+                        "./.work/pilot-candidates/actions/install-candidate-dependencies")
+          replace_exact(path, "https://cpeter1207.github.io/USBRadioPlus",
+                        "https://raw.githubusercontent.com/cpeter1207/USBRadioPlus/" + snapshot)
+          path = Path(".work/pilot-candidates/actions/install-candidate-dependencies/bootstrap-radio.sh")
+          replace_exact(path, "archive=$(git ls-remote --exit-code https://github.com/cpeter1207/USBRadioPlus.git refs/heads/apt-repository)",
+                        "archive=$(printf '%s\\trefs/heads/apt-repository' '" + snapshot + "')")
+          PY
+      - name: Install ABI-matched shared dependencies
+        uses: ./.work/pilot-workflows/.github/actions/install-shared-dependencies
         with:
-          name: focused-coverage-${{ inputs.package }}
-          path: build/coverage/focused.json
-          if-no-files-found: warn
+          install: 'true'
+      - name: Install the native Sofia packages
+        uses: ./.work/pilot-workflows/.github/actions/package-release-sofia
+      - name: Record exact native package and cold archive inputs
+        id: native-architecture
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .work/archive-pilot
+          test "$(dpkg --print-architecture)" = arm64
+          test -z "$(git status --porcelain --untracked-files=no)"
+          test ! -d target
+          sha256sum Cargo.lock .github/dependencies.json > .work/archive-pilot/source-inputs.sha256
+          find dependencies/packages -type f -name '*.deb' -print0 | sort -z | xargs -0 -r sha256sum > .work/archive-pilot/dependencies.sha256
+          test -s .work/archive-pilot/dependencies.sha256
+          dpkg-query -W -f='${Package}\t${Architecture}\t${Version}\n' | LC_ALL=C sort > .work/archive-pilot/installed.tsv
+          printf '%s\n' 'deb13 arm64; OCI index c3800ed0094d0d01284b70481d3189a76044042b2900594115db2e2a41f2d0fa; native manifest 3ff6153d99b045d9a5a067d84fdcd346e2faf88b6c8c50bc59696faabf9bbeb9; signed archive tree 46f7c6382c7483571a8df42b7972829073882b29' >> .work/archive-pilot/source-inputs.sha256
+      - name: Check the cold extracted source archive
+        uses: ./.work/pilot-workflows/.github/actions/resource-report
+        with:
+          label: cold-source-archive-debian13-arm64
+          command: make distcheck
+      - name: Record the deterministic source archive before Debian packaging
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive=(build/rpt_advanced-*.tar.gz)
+          [[ ${#archive[@]} == 1 && -f "${archive[0]}" ]]
+          sha256sum "${archive[0]}" > .work/archive-pilot/source-archive.sha256
+          tar -tzf "${archive[0]}" > .work/archive-pilot/source-archive-members.txt
+          grep -Eq '^[^/]+/debian/control$' .work/archive-pilot/source-archive-members.txt
+          grep -Eq '^[^/]+/debian/rules$' .work/archive-pilot/source-archive-members.txt
+          test -z "$(git status --porcelain --untracked-files=no)"
+      - name: Package with resource observations
+        if: ${{ !cancelled() && steps.native-architecture.outcome == 'success' }}
+        uses: ./.work/pilot-workflows/.github/actions/resource-report
+        with:
+          label: packaging-debian13-arm64
+          command: env DEB_BUILD_OPTIONS=nocheck dpkg-buildpackage -us -uc -b
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: arm64-archive-pilot-inputs
+          path: .work/archive-pilot/
+          include-hidden-files: true
+          retention-days: 3
