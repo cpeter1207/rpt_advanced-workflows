@@ -41,3 +41,16 @@ create_loopback_container()
 		--label rpt_advanced.test=true --label org.rptadvanced.test.project=rpt_advanced \
 		--label "$scope" "$@")
 }
+
+# Private reviewers still load packaged defaults from the normal service path.
+stage_loopback_defaults()
+{
+	catalog=usr/share/rpt-advanced/factory-defaults-v1.json
+	if [ -f debian/control ] && grep -q '^[[:space:]]*rpt-advanced-defaults (' debian/control; then
+		test -s "$1/$catalog" || {
+			printf '%s\n' 'Signed factory defaults missing from coverage fixture SDK' >&2
+			return 1
+		}
+		install -Dm644 "$1/$catalog" "$2/$catalog"
+	fi
+}

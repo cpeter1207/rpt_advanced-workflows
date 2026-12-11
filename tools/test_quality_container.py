@@ -12,6 +12,38 @@ SCRIPT = Path(__file__).with_name("run-in-quality-container.sh")
 TURN_SCRIPT = SCRIPT.with_name("run-turn-quality-container.sh")
 
 
+class LoopbackDefaultsTests(unittest.TestCase):
+    def test_catalog_is_staged_at_service_path_only_for_split_controller(self):
+        helper = SCRIPT.with_name("loopback-quality-container.sh")
+        relative = Path("usr/share/rpt-advanced/factory-defaults-v1.json")
+        for split, supplied in ((False, False), (False, True), (True, False), (True, True)):
+            with self.subTest(split=split, supplied=supplied), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                control = root / "debian/control"
+                control.parent.mkdir()
+                control.write_text("Package: example\nDepends: libc6,\n" + (
+                    " rpt-advanced-defaults (>= 1.0.0-1),\n" if split else ""
+                ))
+                sdk = root / "sdk" / relative
+                if supplied:
+                    sdk.parent.mkdir(parents=True)
+                    sdk.write_bytes(b'{"fixture":"trusted archive"}\n')
+                target = root / "input" / relative
+                result = subprocess.run(
+                    ["sh", "-ec", '. "$1"; stage_loopback_defaults sdk input', "quality", helper],
+                    cwd=root, capture_output=True, text=True, check=False,
+                )
+                if split and not supplied:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("Signed factory defaults missing", result.stderr)
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(target.exists(), split and supplied)
+                if target.exists():
+                    self.assertEqual(target.read_bytes(), sdk.read_bytes())
+                    self.assertEqual(target.stat().st_mode & 0o777, 0o644)
+
+
 class LauncherTests(unittest.TestCase):
     def run_launcher(
         self, profile="constrained", socket="0", pull="1", result=0, locked=False

@@ -37,6 +37,7 @@ cp "$reviewer" "$input/fixture/reviewer"
 for package in dependencies/packages/*.deb; do
 	dpkg-deb -x "$package" "$sdk"
 done
+stage_loopback_defaults "$sdk" "$work/input"
 multiarch=$(dpkg-architecture -qDEB_HOST_MULTIARCH)
 libdir="/fixture/sdk/usr/lib/$multiarch"
 provider="$libdir/librptadv_echolink.so.1"
