@@ -1,103 +1,42 @@
-name: Focused Rust verification
-run-name: Focused ${{ inputs.check }} / ${{ inputs.package }} / ${{ inputs.code_ref }}
+name: Full candidate package inventory
+run-name: Frozen amd64 candidate package cohort pair
 on:
   workflow_dispatch:
-    inputs:
-      code_ref:
-        description: Exact 40-character rpt_advanced commit SHA.
-        type: string
-        required: true
-      check:
-        description: Run focused tests, host integration, coverage diagnostics, fast checks, or docs.
-        type: choice
-        options: [tests, preflight, rustdoc, coverage, integration]
-        default: tests
-      package:
-        description: Rust package to test or document.
-        type: choice
-        options:
-          - rpt-advanced-core
-          - rptadv-product
-          - rpt-advanced-standalone
-          - rptadv-asterisk-adapter
-          - rptadv-jitter-adapter
-          - rptadv-file-adapter
-          - rptadv-speech-adapter
-        default: rpt-advanced-core
-      test_filter:
-        description: Optional Rust test name or module path; empty runs the package tests.
-        type: string
-        default: ''
 permissions:
   contents: read
 jobs:
-  focused:
+  inventory:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    container: ghcr.io/cpeter1207/rpt-advanced-quality-debian13:latest
-    env:
-      CODE_REF: ${{ inputs.code_ref }}
-      CHECK: ${{ inputs.check }}
-      PACKAGE: ${{ inputs.package }}
-      TEST_FILTER: ${{ inputs.test_filter }}
     steps:
-      - name: Validate selection
-        shell: bash
-        run: |
-          set -euo pipefail
-          [[ "$CODE_REF" =~ ^[0-9a-f]{40}$ ]]
-          [[ "$TEST_FILTER" =~ ^[A-Za-z0-9_:]*$ ]]
-          case "$CHECK" in tests|preflight|rustdoc|coverage|integration) ;; *) exit 1 ;; esac
-          case "$PACKAGE" in rpt-advanced-core|rptadv-product|rpt-advanced-standalone|rptadv-asterisk-adapter|rptadv-jitter-adapter|rptadv-file-adapter|rptadv-speech-adapter) ;; *) exit 1 ;; esac
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/checkout@v7
         with:
           repository: cpeter1207/rpt_advanced
-          ref: ${{ inputs.code_ref }}
+          ref: 7a8f464b201c79f925860e8be760b04c3bbac0b3
+          path: inputs/controller
           persist-credentials: false
-      - name: Verify source revision
-        run: test "$(git -c safe.directory="$GITHUB_WORKSPACE" rev-parse HEAD)" = "$CODE_REF"
-      - name: Install ABI-matched shared dependencies
-        uses: cpeter1207/rpt_advanced-workflows/.github/actions/install-shared-dependencies@main
+      - uses: actions/checkout@v7
         with:
-          install: 'true'
-      - name: Run selected verification
-        shell: bash
-        run: |
-          set -euo pipefail
-          export LIBRARY_PATH="$PWD/target/release${LIBRARY_PATH:+:$LIBRARY_PATH}"
-          export LD_LIBRARY_PATH="$PWD/build${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-          export RPT_ADVANCED_LIBDIR="$PWD/build"
-          case "$CHECK" in
-            integration) env -u RPT_ADVANCED_LIBDIR make integration ;;
-            preflight) make -j2 lint static-analysis ;;
-            rustdoc) RUSTDOCFLAGS='-D warnings' cargo doc --locked -p "$PACKAGE" --no-deps ;;
-            coverage)
-              # Diagnostic report for the selected tests, not full-gate acceptance.
-              export RUSTUP_TOOLCHAIN=nightly-2025-06-24
-              export CARGO_TARGET_DIR="$PWD/target/focused-coverage"
-              export CARGO_LLVM_COV_TARGET_DIR="$CARGO_TARGET_DIR"
-              eval "$(cargo llvm-cov show-env --branch --export-prefix)"
-              cargo llvm-cov clean --workspace
-              if [[ "$PACKAGE" != rpt-advanced-core ]]; then make rust-build; fi
-              export LIBRARY_PATH="$CARGO_TARGET_DIR/release${LIBRARY_PATH:+:$LIBRARY_PATH}"
-              selected=$(cargo test --locked --release -p "$PACKAGE" "$TEST_FILTER" -- --list)
-              grep -q ': test$' <<< "$selected"
-              test_status=0
-              cargo test --locked --release -p "$PACKAGE" "$TEST_FILTER" || test_status=$?
-              mkdir -p build/coverage
-              cargo llvm-cov report --release --json --output-path build/coverage/focused.json
-              exit "$test_status"
-              ;;
-            tests)
-              if [[ "$PACKAGE" != rpt-advanced-core ]]; then make rust-build; fi
-              selected=$(cargo test --locked -p "$PACKAGE" "$TEST_FILTER" -- --list)
-              grep -q ': test$' <<< "$selected"
-              cargo test --locked -p "$PACKAGE" "$TEST_FILTER"
-              ;;
-          esac
+          repository: cpeter1207/rpt_advanced-workflows
+          ref: 7f752bf7ecefa841660d4f937db136a91be736aa
+          path: inputs/workflows
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: cpeter1207/rptadv-shared-library-workflows
+          ref: eeabab3d51727eb12c5b70e80d660c3421763776
+          path: inputs/shared-library
+          persist-credentials: false
+      - name: Build and compare two independent frozen dependency cohorts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/full-cohort-pair/host-run.sh inputs evidence
       - uses: actions/upload-artifact@v7
-        if: always() && inputs.check == 'coverage'
+        if: always()
         with:
-          name: focused-coverage-${{ inputs.package }}
-          path: build/coverage/focused.json
-          if-no-files-found: warn
+          name: frozen-amd64-cohort-pair
+          path: evidence/
+          retention-days: 3
