@@ -152,11 +152,24 @@ jq -e '.configuration.duplex_mode == "full" and .configuration.parrot.enabled ==
 
 ports=/api/v1/configuration/ports/
 get_configuration "$ports"
-printf '%s\n' '{"key":"defaults-qa","configuration":{"name":"Defaults QA","factory_profile":"simplex"}}' |
+printf '%s\n' '{"key":"defaults-qa","configuration":{"name":"Defaults QA","inherit_from":"site","factory_profile":"usb-simplex","callsign":"N0TEST","enabled":false}}' |
     rpt-advanced-cli post "$ports" --if-match "$etag" - > "$work/port.json"
 wait_revision "$(jq -er .desired_revision "$work/port.json")"
 port=$(jq -er '._links.self.href' "$work/port.json")
 [[ "$port" == "$ports"* ]]
 rpt-advanced-cli get "${port%/}/tx/signaling/" |
     jq -e '.configuration.ptt.source == "none" and .configuration.ptt.timing.settle_ms == 321' >/dev/null
+rpt-advanced-cli get "${port%/}/rx/signaling/" |
+    jq -e '.configuration | .squelch.source == "radio_interface_gpio" and
+      .squelch.inverted and (.vad.enabled | not) and (.ctcss.enabled | not)' >/dev/null
+station=$(rpt-advanced-cli get "${port%/}/telemetry/identifiers/" |
+    jq -er '._links.item | select(length == 1) | .[0].href')
+rpt-advanced-cli get "$station" |
+    jq -e '.key == "station-id" and
+      .configuration.content == "{ factory-station-callsign-morse }{ $node-callsign }" and
+      .configuration.timing.interval_ms == 300000' >/dev/null
+rpt-advanced-cli get /api/v1/effective/site/rx/audio/ |
+    jq -e '.effective.processing | .peak_limiter.enabled and
+      .peak_limiter.ceiling_dbfs == -10.5 and .ctcss_filter.mode == "notch" and
+      .compressor.low.threshold_dbfs == -24 and .compressor.low.makeup_gain_db == 5' >/dev/null
 echo 'PASS: explicit reset and newly authored port use the updated catalog; no transmitter assigned.'

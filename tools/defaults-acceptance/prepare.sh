@@ -35,7 +35,7 @@ from pathlib import Path
 path = Path(sys.argv[1])
 doc = json.loads(path.read_text())
 doc["site"]["radio"]["duplex_mode"] = "full"
-doc["port"]["simplex"]["tx-signaling"]["ptt"]["timing"]["settle_ms"] = 321
+doc["port"]["usb-simplex"]["tx-signaling"]["ptt"]["timing"]["settle_ms"] = 321
 path.write_text(json.dumps(doc), encoding="utf-8")
 PY
 bash "$work/build-package.sh" 1.0.1-1 "$work/next"

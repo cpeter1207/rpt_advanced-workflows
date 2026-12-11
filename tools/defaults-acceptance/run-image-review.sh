@@ -17,6 +17,19 @@ expected=$4
     cd "$candidate"
     awk 'NF != 2 || ($2 != "source-commit.txt" && $2 !~ /^\.\/[a-zA-Z0-9._+~-]+\.deb$/) { exit 1 }' SHA256SUMS
     sha256sum --check --strict SHA256SUMS
+    version=0.1.0~alpha26+defaultsqa2-1
+    for name in rpt-advanced rpt-advanced-cli librptadv-product3 librptadv-file-adapter2         librptadv-speech-adapter2 librptadv-control-standalone-adapter1         librptadv-resolver-adapter1 librptadv-jitter-adapter1 libsofia-sip-ua0; do
+        matches=("./${name}_"*_arm64.deb)
+        [[ ${#matches[@]} == 1 && -f "${matches[0]}" ]]
+        [[ $(dpkg-deb -f "${matches[0]}" Package) == "$name" ]]
+        [[ $(dpkg-deb -f "${matches[0]}" Architecture) == arm64 ]]
+        if [[ "$name" != libsofia-sip-ua0 ]]; then
+            [[ $(dpkg-deb -f "${matches[0]}" Version) == "$version" ]]
+        fi
+        grep -Fq "  ${matches[0]}" SHA256SUMS
+    done
+    all=(./*.deb)
+    [[ ${#all[@]} == 9 && $(wc -l < SHA256SUMS) == 10 ]]
 )
 mkdir -p -- "$5"
 logs=$(realpath -- "$5")
