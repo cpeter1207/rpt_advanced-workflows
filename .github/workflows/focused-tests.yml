@@ -8,10 +8,19 @@ on:
         type: string
         required: true
       check:
-        description: Run focused tests, host integration, coverage diagnostics, fast checks, or docs.
+        description: Run focused verification or an isolated compiler-cache trial.
         type: choice
-        options: [tests, preflight, rustdoc, coverage, integration]
+        options: [tests, preflight, rustdoc, coverage, integration, compiler-cache]
         default: tests
+      cache_mode:
+        description: Compiler cache trial phase (ignored for other checks).
+        type: choice
+        options: ['off', seed, warm]
+        default: 'off'
+      cache_trial:
+        description: Unique trial name; reuse it for the off, seed and warm runs.
+        type: string
+        default: ''
       package:
         description: Rust package to test or document.
         type: choice
@@ -33,13 +42,15 @@ permissions:
 jobs:
   focused:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: ${{ inputs.check == 'compiler-cache' && 55 || 30 }}
     container: ghcr.io/cpeter1207/rpt-advanced-quality-debian13:latest
     env:
       CODE_REF: ${{ inputs.code_ref }}
       CHECK: ${{ inputs.check }}
       PACKAGE: ${{ inputs.package }}
       TEST_FILTER: ${{ inputs.test_filter }}
+      CACHE_MODE: ${{ inputs.cache_mode }}
+      CACHE_TRIAL: ${{ inputs.cache_trial }}
     steps:
       - name: Validate selection
         shell: bash
@@ -47,7 +58,11 @@ jobs:
           set -euo pipefail
           [[ "$CODE_REF" =~ ^[0-9a-f]{40}$ ]]
           [[ "$TEST_FILTER" =~ ^[A-Za-z0-9_:]*$ ]]
-          case "$CHECK" in tests|preflight|rustdoc|coverage|integration) ;; *) exit 1 ;; esac
+          case "$CHECK" in tests|preflight|rustdoc|coverage|integration|compiler-cache) ;; *) exit 1 ;; esac
+          if [[ "$CHECK" == compiler-cache ]]; then
+            [[ "$CACHE_TRIAL" =~ ^[a-z0-9-]{1,32}$ && -z "$TEST_FILTER" ]]
+            case "$CACHE_MODE" in off|seed|warm) ;; *) exit 1 ;; esac
+          fi
           case "$PACKAGE" in rpt-advanced-core|rptadv-product|rpt-advanced-standalone|rptadv-asterisk-adapter|rptadv-jitter-adapter|rptadv-file-adapter|rptadv-speech-adapter) ;; *) exit 1 ;; esac
       - uses: actions/checkout@v7
         with:
@@ -60,7 +75,66 @@ jobs:
         uses: cpeter1207/rpt_advanced-workflows/.github/actions/install-shared-dependencies@main
         with:
           install: 'true'
+      - name: Install the native Sofia packages for the compiler trial
+        if: inputs.check == 'compiler-cache'
+        uses: cpeter1207/rpt_advanced-workflows/.github/actions/package-release-sofia@main
+      - name: Fingerprint the compiler cache trial
+        if: inputs.check == 'compiler-cache'
+        id: compiler-cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          apt-get install -y --no-install-recommends sccache
+          fingerprint=$(
+            {
+              printf '%s\n' "$CODE_REF" "$GITHUB_WORKSPACE"
+              rustc -vV
+              sccache --version
+              dpkg-query -W -f='${binary:Package}=${Version}\n' | LC_ALL=C sort
+              sha256sum Cargo.lock rust/sherpa-speech/Cargo.lock .github/dependencies.json dependencies/packages/*.deb
+            } | sha256sum | cut -d ' ' -f 1
+          )
+          printf 'key=rpt-sccache-pilot-v1-%s-%s-%s\n' "$RUNNER_ARCH" "$CACHE_TRIAL" "$fingerprint" >> "$GITHUB_OUTPUT"
+          printf 'SCCACHE_DIR=%s/.work/compiler-cache\nSCCACHE_CACHE_SIZE=1G\n' "$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
+      - name: Restore the exact seeded compiler cache
+        if: inputs.check == 'compiler-cache' && inputs.cache_mode == 'warm'
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: .work/compiler-cache
+          key: ${{ steps.compiler-cache.outputs.key }}
+          fail-on-cache-miss: true
+      - name: Compile native release and test profiles without running tests
+        if: inputs.check == 'compiler-cache'
+        uses: cpeter1207/rpt_advanced-workflows/.github/actions/resource-report@main
+        with:
+          label: compiler-cache-${{ inputs.cache_trial }}-${{ inputs.cache_mode }}
+          command: |
+            set -euo pipefail
+            export CARGO_TARGET_DIR="$PWD/target/compiler-cache-pilot"
+            test ! -d "$CARGO_TARGET_DIR"
+            unset RUSTC_WRAPPER
+            export CARGO_INCREMENTAL=0
+            if [[ "$CACHE_MODE" != off ]]; then
+              export RUSTC_WRAPPER=sccache
+              sccache --start-server
+              sccache --zero-stats
+            fi
+            make rust-build
+            export LIBRARY_PATH="$CARGO_TARGET_DIR/release${LIBRARY_PATH:+:$LIBRARY_PATH}"
+            export LD_LIBRARY_PATH="$PWD/build${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+            export RPT_ADVANCED_LIBDIR="$PWD/build"
+            cargo test --locked --workspace --no-run
+      - name: Record compiler cache statistics
+        if: ${{ !cancelled() && steps.compiler-cache.outcome == 'success' && inputs.cache_mode != 'off' }}
+        run: sccache --show-stats && sccache --stop-server
+      - name: Save the seeded compiler cache
+        if: inputs.check == 'compiler-cache' && inputs.cache_mode == 'seed'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: .work/compiler-cache
+          key: ${{ steps.compiler-cache.outputs.key }}
       - name: Run selected verification
+        if: inputs.check != 'compiler-cache'
         shell: bash
         run: |
           set -euo pipefail

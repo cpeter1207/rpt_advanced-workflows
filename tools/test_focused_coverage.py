@@ -68,11 +68,25 @@ class FocusedCoverage(unittest.TestCase):
     def test_coverage_is_selectable_and_retains_its_report(self):
         source = WORKFLOW.read_text()
         for required in [
-            "options: [tests, preflight, rustdoc, coverage, integration]",
+            "options: [tests, preflight, rustdoc, coverage, integration, compiler-cache]",
             "if: always() && inputs.check == 'coverage'",
             "build/coverage/focused.json",
         ]:
             self.assertTrue(required in source, required)
+
+    def test_compiler_cache_is_an_explicit_native_compile_only_trial(self):
+        source = WORKFLOW.read_text()
+        self.assertIn("workflow_dispatch:", source)
+        self.assertNotIn("restore-keys:", source)
+        self.assertIn("fail-on-cache-miss: true", source)
+        self.assertIn("inputs.cache_mode == 'seed'", source)
+        self.assertIn("inputs.cache_mode == 'warm'", source)
+        self.assertIn("path: .work/compiler-cache", source)
+        self.assertIn("unset RUSTC_WRAPPER", source)
+        self.assertIn("export CARGO_INCREMENTAL=0", source)
+        self.assertIn("cargo test --locked --workspace --no-run", source)
+        self.assertIn("rpt-sccache-pilot-v1", source)
+        self.assertNotIn("path: target", source)
 
     def test_changed_adapter_packages_can_be_measured_separately(self):
         source = WORKFLOW.read_text()

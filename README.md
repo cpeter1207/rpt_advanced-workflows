@@ -163,6 +163,22 @@ RPTADV_CONTAINER_PROFILE=constrained tools/run-in-quality-container.sh \
   /path/to/rpt_advanced make rust-check
 ```
 
+## Manual compiler-cache trial
+
+In **Focused Rust verification**, choose `compiler-cache` and one exact,
+previously validated controller commit. Run `off` and `seed` with a new
+`cache_trial` name, then run `warm` with that same name, repository branch
+and commit after the seed succeeds. All three runs use a fresh Cargo target
+directory and compile the native release and test profiles without running
+tests. This is not a quality gate and does not exercise instrumented coverage.
+
+Compare the three resource-report elapsed times, time to restore/save on the
+GitHub job timeline, and the sccache hits/misses in seed and warm logs. The
+cache contains only bounded compiler outputs and is scoped to the exact trial,
+controller commit, toolchain, workspace path and installed ABI inputs. A
+missing or mismatched warm cache fails instead of silently timing a cold run.
+Do not include coverage profile files or entire build directories in it.
+
 ## Automated performance and memory reports
 
 Every full controller pull-request gate now attaches `resources-platform-verify-debian13-{amd64,arm64}`,
