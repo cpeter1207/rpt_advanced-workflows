@@ -184,9 +184,10 @@ class ResourceReport(unittest.TestCase):
     def test_suite_reuses_workloads_and_uploads_even_on_failure(self):
         root = REPORTER.parents[1]
         source = (root / ".github/workflows/quality.yml").read_text()
-        self.assertIn("command: make platform-verify", source)
+        self.assertIn("command: make platform-verify INTEGRATION_JOBS=2", source)
         self.assertRegex(
-            source, r"(?m)^[ ]+command: (?:>-\n[ ]+)?make coverage(?:[ ]|$)"
+            source,
+            r"(?m)^[ ]+command: (?:>-\n[ ]+)?make coverage INTEGRATION_JOBS=2(?:[ ]|$)",
         )
         self.assertIn(
             "command: env DEB_BUILD_OPTIONS=nocheck dpkg-buildpackage -us -uc -b",
