@@ -31,9 +31,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = beb9a93c675521fade0124c0e9e7f08408997013
-          test "$(git -C .work/pilot-workflows rev-parse HEAD)" = 7f752bf7ecefa841660d4f937db136a91be736aa
-          test "$(git -C .work/pilot-candidates rev-parse HEAD)" = eeabab3d51727eb12c5b70e80d660c3421763776
+          test "$(git -c "safe.directory=$GITHUB_WORKSPACE" -C "$GITHUB_WORKSPACE" rev-parse HEAD)" = beb9a93c675521fade0124c0e9e7f08408997013
+          test "$(git -c "safe.directory=$GITHUB_WORKSPACE/.work/pilot-workflows" -C "$GITHUB_WORKSPACE/.work/pilot-workflows" rev-parse HEAD)" = 7f752bf7ecefa841660d4f937db136a91be736aa
+          test "$(git -c "safe.directory=$GITHUB_WORKSPACE/.work/pilot-candidates" -C "$GITHUB_WORKSPACE/.work/pilot-candidates" rev-parse HEAD)" = eeabab3d51727eb12c5b70e80d660c3421763776
           test "$(dpkg --print-architecture)" = arm64
           python3 - <<'PY'
           from pathlib import Path
@@ -68,7 +68,8 @@ jobs:
           set -euo pipefail
           mkdir -p .work/archive-pilot
           test "$(dpkg --print-architecture)" = arm64
-          test -z "$(git status --porcelain --untracked-files=no)"
+          tracked=$(git -c "safe.directory=$GITHUB_WORKSPACE" -C "$GITHUB_WORKSPACE" status --porcelain --untracked-files=no)
+          test -z "$tracked"
           test ! -d target
           sha256sum Cargo.lock .github/dependencies.json > .work/archive-pilot/source-inputs.sha256
           find dependencies/packages -type f -name '*.deb' -print0 | sort -z | xargs -0 -r sha256sum > .work/archive-pilot/dependencies.sha256
@@ -90,7 +91,8 @@ jobs:
           tar -tzf "${archive[0]}" > .work/archive-pilot/source-archive-members.txt
           grep -Eq '^[^/]+/debian/control$' .work/archive-pilot/source-archive-members.txt
           grep -Eq '^[^/]+/debian/rules$' .work/archive-pilot/source-archive-members.txt
-          test -z "$(git status --porcelain --untracked-files=no)"
+          tracked=$(git -c "safe.directory=$GITHUB_WORKSPACE" -C "$GITHUB_WORKSPACE" status --porcelain --untracked-files=no)
+          test -z "$tracked"
       - name: Package with resource observations
         if: ${{ !cancelled() && steps.native-architecture.outcome == 'success' }}
         uses: ./.work/pilot-workflows/.github/actions/resource-report
