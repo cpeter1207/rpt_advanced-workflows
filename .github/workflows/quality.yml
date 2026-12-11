@@ -62,7 +62,7 @@ jobs:
         uses: cpeter1207/rpt_advanced-workflows/.github/actions/resource-report@main
         with:
           label: platform-verify-debian13-${{ matrix.arch }}
-          command: make platform-verify
+          command: make platform-verify INTEGRATION_JOBS=2
       - name: Package with resource observations
         if: ${{ matrix.task == 'package' }}
         uses: cpeter1207/rpt_advanced-workflows/.github/actions/resource-report@main
@@ -93,7 +93,7 @@ jobs:
         with:
           label: coverage-debian13-amd64
           command: >-
-            make coverage
+            make coverage INTEGRATION_JOBS=2
             RPTADV_TURN_COVERAGE_RUNNER="$GITHUB_ACTION_PATH/../../../tools/run-turn-quality-container.sh"
             RPTADV_ECHO_COVERAGE_RUNNER="$GITHUB_ACTION_PATH/../../../tools/run-echo-quality-container.sh"
       - uses: actions/upload-artifact@v7

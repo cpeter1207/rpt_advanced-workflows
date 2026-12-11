@@ -171,7 +171,10 @@ Every full controller pull-request gate now attaches `resources-platform-verify-
 Each artifact contains `report.md`, versioned `report.json`, the original
 `command.log`, and any test lifecycle snapshots. Failed commands still produce
 reports and keep their original failure status. The suite is unchanged: reports
-observe the existing commands rather than running a second benchmark.
+observe the existing commands rather than running a second benchmark. Hosted
+verification uses two integration jobs: the Asterisk fixtures remain serial
+within their group, and the standalone reviewer runs alongside them. Local
+Make invocations keep their one-job default.
 
 Start with the slowest Rust suites and largest sampled process contributors.
 Compiler/build memory is separate from the test process; fixture waits are not
