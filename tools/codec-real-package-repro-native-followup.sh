@@ -16,7 +16,7 @@ export DEB_BUILD_OPTIONS="nocheck parallel=2" CARGO_BUILD_JOBS=2 CMAKE_BUILD_PAR
 inventory() { dpkg-query -W -f='${Package}\t${Architecture}\t${Version}\n' | LC_ALL=C sort; }
 inventory > "$evidence/installed.tsv"
 script_dir=$(cd "$(dirname "$0")" && pwd)
-[[ $(dpkg --print-architecture) == amd64 ]]
+[[ $(dpkg --print-architecture) == arm64 ]]
 [[ $(git hash-object "$src/packaging/external/build.py") == cc0dd429048cb9693d8b6ec32768ad2e35d3e823 ]]
 build_pair() {
 phase=$1
@@ -42,11 +42,19 @@ for name in "$phase-a" "$phase-second-path"; do
     cc --version
     dpkg-buildpackage -us -uc -b
   ) > "$evidence/$name.log" 2>&1 || { tail -80 "$evidence/$name.log" >&2; exit 1; }
+  # Exercise the pinned packaging recipe's ABI checks on these exact archives.
+  # Its normal prerequisite would rebuild them, so mark only that prerequisite old.
+  (
+    cd "$checkout"
+    for archive in "$parent"/*.deb; do ln -s -- "$archive" build/; done
+    make -j1 --assume-old=package-check package-artifact-check
+  ) > "$evidence/$name.abi.log" 2>&1 || { tail -80 "$evidence/$name.abi.log" >&2; exit 1; }
   python3 "$script_dir/codec-package-inventory.py" "$checkout/build" "$parent" > "$evidence/$name.inventory.jsonl"
   (
     cd "$parent"
     archives=(*.deb)
     [[ "${#archives[@]}" == 27 ]]
+    for archive in "${archives[@]}"; do [[ $(dpkg-deb -f "$archive" Architecture) == arm64 ]]; done
     dpkg-deb -f librptadv-codec-pcm1_*.deb Package | grep -Fx librptadv-codec-pcm1
     sha256sum -- *.deb | LC_ALL=C sort -k2
     for archive in *.deb; do

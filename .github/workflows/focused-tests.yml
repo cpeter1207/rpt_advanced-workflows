@@ -1,12 +1,12 @@
 name: Codec package reproduction pilot
-run-name: Native amd64 codec prefix reproducibility
+run-name: Native arm64 codec prefix reproducibility
 on:
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   reproduce:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
     container:
       image: ghcr.io/cpeter1207/rpt-advanced-quality-debian13@sha256:c3800ed0094d0d01284b70481d3189a76044042b2900594115db2e2a41f2d0fa
@@ -24,7 +24,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(dpkg --print-architecture)" = amd64
+          test "$(dpkg --print-architecture)" = arm64
           export DEBIAN_FRONTEND=noninteractive
           apt-get update
           apt-get install -y ca-certificates curl git gnupg jq build-essential devscripts equivs
@@ -39,7 +39,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: codec-native-prefix-map-repro-amd64
+          name: codec-native-prefix-map-repro-arm64
           path: .work/codec-repro/
           include-hidden-files: true
           retention-days: 3
