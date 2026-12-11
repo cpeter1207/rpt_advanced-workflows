@@ -94,11 +94,29 @@ jobs:
           CLEAN: ghcr.io/cpeter1207/rpt-advanced-test-asl3-debian13:${{ needs.resolve.outputs.revision }}-${{ matrix.arch }}
           INSTALLED: ghcr.io/cpeter1207/rpt-advanced-test-installed-debian13:${{ needs.resolve.outputs.revision }}-${{ matrix.arch }}
           EXPECTED_ARCH: ${{ matrix.arch }}
+        shell: bash
         run: |
+          set -euo pipefail
           docker run --rm --label rpt_advanced.test=true -e EXPECTED_ARCH "$CLEAN" sh -c '
             test "$(dpkg --print-architecture)" = "$EXPECTED_ARCH" &&
             asterisk -V && test -z "$(find /usr/lib -name app_rpt_advanced.so -print -quit)"
           '
+          # The installed stage inherits the clean runtime image. Compare its
+          # actual readable catalog with the archive from signed APT intake.
+          if grep -q '^[[:space:]]*rpt-advanced-defaults (' production/debian/control; then
+            defaults=(dependencies/packages/rpt-advanced-defaults_*_all.deb)
+            [[ ${#defaults[@]} == 1 && -f "${defaults[0]}" ]]
+            catalog=/usr/share/rpt-advanced/factory-defaults-v1.json
+            version=$(dpkg-deb -f "${defaults[0]}" Version)
+            sha256=$(dpkg-deb --fsys-tarfile "${defaults[0]}" |
+              tar -xOf - ".$catalog" | sha256sum | cut -d' ' -f1)
+            printf '%s  %s\n' "$sha256" "$catalog" |
+              docker run --rm -i --label rpt_advanced.test=true --user rpt-advanced \
+                -e "EXPECTED_DEFAULTS_VERSION=$version" "$INSTALLED" sh -ec '
+                  test "$(dpkg-query -W -f="\${Version}" rpt-advanced-defaults)" = "$EXPECTED_DEFAULTS_VERSION"
+                  sha256sum -c --strict -
+                '
+          fi
           docker run --rm --label rpt_advanced.test=true "$INSTALLED"
           docker push "$CLEAN"
           docker push "$INSTALLED"
