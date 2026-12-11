@@ -79,7 +79,15 @@ get_configuration() {
     [[ "$etag" == \"*\" ]]
 }
 
+snapshot_rx_audio() {
+    local label=$1
+    rpt-advanced-cli get "$rx_audio" | jq -eS '.configuration' > "$work/$label-rx-config.json"
+    rpt-advanced-cli get "$rx_effective" | jq -eS '.effective' > "$work/$label-rx-effective.json"
+}
+
 radio=/api/v1/configuration/site/radio/
+rx_audio=/api/v1/configuration/site/rx/audio/
+rx_effective=/api/v1/effective/site/rx/audio/
 old_controller=$(package_version rpt-advanced)
 new_controller=$(cat "$repo/controller-version")
 dpkg --compare-versions "$new_controller" gt "$old_controller"
@@ -92,6 +100,13 @@ revision=$(jq -er .desired_revision "$work/edit-response.json")
 wait_revision "$revision"
 get_configuration "$radio"
 jq -e '.configuration.parrot.enabled == true' "$work/representation.json" >/dev/null
+get_configuration "$rx_audio"
+printf '%s\n' '[{"op":"add","path":"/configuration/input_gain_db","value":3}]' |
+    rpt-advanced-cli patch "$rx_audio" --if-match "$etag" - > "$work/rx-edit.json"
+revision=$(jq -er .desired_revision "$work/rx-edit.json")
+wait_revision "$revision"
+snapshot_rx_audio old
+jq -e '.input_gain_db == 3' "$work/old-rx-config.json" >/dev/null
 snapshot "$store/working" > "$work/old-working"
 
 switch_repo transition
@@ -105,7 +120,10 @@ snapshot "$store/working" > "$work/migrated-working"
 cmp "$work/old-working" "$work/migrated-working"
 get_configuration "$radio"
 jq -e '.configuration.parrot.enabled == true' "$work/representation.json" >/dev/null
-echo 'PASS: old bundled controller migrated through signed APT; edited working settings byte-identical.'
+snapshot_rx_audio migrated
+cmp "$work/old-rx-config.json" "$work/migrated-rx-config.json"
+cmp "$work/old-rx-effective.json" "$work/migrated-rx-effective.json"
+echo 'PASS: old bundled controller migrated through signed APT; working settings and both RX Audio views unchanged.'
 
 service_args=(-p InvocationID -p ExecMainStartTimestampMonotonic -p ActiveEnterTimestampMonotonic -p MainPID)
 systemctl show rpt-advanced.service "${service_args[@]}" > "$work/service-before"
@@ -122,7 +140,10 @@ cmp "$work/service-before" "$work/service-after"
 snapshot "$store" > "$work/store-after"
 cmp "$work/store-before" "$work/store-after"
 sha256sum -c "$work/service-config-before"
-echo 'PASS: defaults upgraded independently; controller version, PID, systemd invocation and active configuration unchanged.'
+snapshot_rx_audio updated
+cmp "$work/migrated-rx-config.json" "$work/updated-rx-config.json"
+cmp "$work/migrated-rx-effective.json" "$work/updated-rx-effective.json"
+echo 'PASS: defaults upgraded independently; controller version, PID, systemd invocation, active config and both RX Audio views unchanged.'
 
 switch_repo incompatible
 # Hold the controller version explicitly: no removal or downgrade is acceptable.
@@ -168,8 +189,20 @@ rpt-advanced-cli get "$station" |
     jq -e '.key == "station-id" and
       .configuration.content == "{ factory-station-callsign-morse }{ $node-callsign }" and
       .configuration.timing.interval_ms == 300000' >/dev/null
-rpt-advanced-cli get /api/v1/effective/site/rx/audio/ |
-    jq -e '.effective.processing | .peak_limiter.enabled and
-      .peak_limiter.ceiling_dbfs == -10.5 and .ctcss_filter.mode == "notch" and
-      .compressor.low.threshold_dbfs == -24 and .compressor.low.makeup_gain_db == 5' >/dev/null
+# RX audio is not reset by the APT update or by the separate Radio reset.
+get_configuration "$rx_audio"
+profile=$(jq -er '._links.profile.href' "$work/representation.json")
+schema=$(rpt-advanced-cli get "$profile" | jq -er '._links.describedby.href')
+rpt-advanced-cli get "$schema" |
+    jq -ec '.properties.configuration["x-factory-defaults"] |
+      select(.input_gain_db == 0 and .processing.compressor.defaults.makeup_gain_db == 5) |
+      [{op:"replace",path:"/configuration",value:.}]' |
+    rpt-advanced-cli patch "$rx_audio" --if-match "$etag" - > "$work/rx-reset.json"
+wait_revision "$(jq -er .desired_revision "$work/rx-reset.json")"
+snapshot_rx_audio reset
+jq -e '.input_gain_db == 0 and (.processing |
+      .peak_limiter.enabled and .peak_limiter.ceiling_dbfs == -10.5 and
+      .ctcss_filter.mode == "notch" and .compressor.low.threshold_dbfs == -24 and
+      .compressor.low.makeup_gain_db == 5)' "$work/reset-rx-effective.json" >/dev/null
+echo 'PASS: only explicit site RX Audio reset adopted the new processing values through HAL.'
 echo 'PASS: explicit reset and newly authored port use the updated catalog; no transmitter assigned.'

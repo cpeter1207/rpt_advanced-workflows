@@ -6,7 +6,11 @@ set -Eeuo pipefail
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 candidate=$(realpath -- "$2")
 defaults=$(realpath -- "$3")
-[[ $(git -C "$defaults" rev-parse 'HEAD^{tree}') == d9711a9dea1fb898961fc289a41963027652a8bf ]]
+if [[ $(git -C "$defaults" rev-parse HEAD) != 37abb32422c8e2d8d01c831d20606574c0a1cd5e ||
+      $(git -C "$defaults" rev-parse 'HEAD^{tree}') != 65f7692d2b2a3b22ec9da80951dc73c5fdd1a700 ]]; then
+    echo 'Expected the exact merged expanded defaults source and verified tree.' >&2
+    exit 1
+fi
 mkdir -- "$1"
 out=$(realpath -- "$1")
 chmod 0755 "$out"
