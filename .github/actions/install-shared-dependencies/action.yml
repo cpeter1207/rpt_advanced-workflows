@@ -64,7 +64,19 @@ runs:
           )' "$MANIFEST_PATH" >/dev/null; then
           released_usb=()
         fi
+        # The manifest lives in .github/ in either the workspace or a nested
+        # production checkout. A source declaring defaults uses signed APT only.
+        control="$(dirname -- "$MANIFEST_PATH")/../debian/control"
         cd "$directory"
+        if [[ -f "$GITHUB_WORKSPACE/$control" ]] &&
+          grep -q '^[[:space:]]*rpt-advanced-defaults (' "$GITHUB_WORKSPACE/$control"; then
+          apt-get "${options[@]}" -o APT::Get::AllowUnauthenticated=false download 'rpt-advanced-defaults=1.*'
+          defaults=(rpt-advanced-defaults_*_all.deb)
+          [[ ${#defaults[@]} == 1 && -f "${defaults[0]}" ]]
+          test "$(dpkg-deb -f "${defaults[0]}" Package)" = rpt-advanced-defaults
+          test "$(dpkg-deb -f "${defaults[0]}" Architecture)" = all
+          dpkg --compare-versions "$(dpkg-deb -f "${defaults[0]}" Version)" ge 1.0.0-1
+        fi
         apt-get "${options[@]}" download "${released_usb[@]}" \
           librptadvremote1 librptadv-hamlib-adapter1 \
           librptadv-rnnoise-adapter1 librptadv-rnnoise-adapter-dev librnnoise0
