@@ -1,6 +1,7 @@
 """Materialize the exact pinned composite strips for a Docker-only diagnostic."""
 import json
 import re
+import shutil
 import sys
 from pathlib import Path
 
@@ -38,11 +39,18 @@ install = install.replace(
 )
 (stage / "install.sh").write_text(install)
 action = root / "shared-library/actions/install-candidate-dependencies"
-for name in ("build.sh", "manifest.jq", "bootstrap-radio.sh", "build-radio.sh", "build-schedule.sh"):
-    data = (action / name).read_text()
-    if name == "bootstrap-radio.sh":
-        command = "archive=$(git ls-remote --exit-code https://github.com/cpeter1207/USBRadioPlus.git refs/heads/apt-repository)"
-        if data.count(command) != 1 or "signed-by=" not in data:
-            raise ValueError("unexpected bootstrap APT step")
-        data = data.replace(command, "archive=$(printf '%s\\trefs/heads/apt-repository' '" + snapshot + "')")
-    (stage / name).write_text(data)
+for arch in ("amd64", "arm64"):
+    for version in ("1.87.0", "1.93.0"):
+        checksum = action / f"rust-{version}-{arch}.sha256"
+        if not checksum.is_file():
+            raise ValueError(f"missing mandatory pinned action sibling: {checksum.name}")
+materialized = stage / "candidate-action"
+shutil.copytree(action, materialized)
+bootstrap = materialized / "bootstrap-radio.sh"
+data = bootstrap.read_text()
+command = "archive=$(git ls-remote --exit-code https://github.com/cpeter1207/USBRadioPlus.git refs/heads/apt-repository)"
+if data.count(command) != 1 or "signed-by=" not in data:
+    raise ValueError("unexpected bootstrap APT step")
+bootstrap.write_text(
+    data.replace(command, "archive=$(printf '%s\\trefs/heads/apt-repository' '" + snapshot + "')")
+)

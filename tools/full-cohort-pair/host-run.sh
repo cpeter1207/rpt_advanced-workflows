@@ -17,7 +17,23 @@ for tuple in "controller:$CONTROLLER_SOURCE" "workflows:$DEPENDENCY_ACTION" "sha
   [[ $(git -C "$inputs/${tuple%%:*}" rev-parse HEAD) == "${tuple#*:}" ]]
 done
 scratch=$(mktemp -d)
-trap 'rm -rf -- "$scratch"' EXIT
+cid_file="$scratch/container-id"
+cleanup_container() {
+  if [[ -f "$cid_file" ]]; then
+    local cid
+    read -r cid < "$cid_file" || [[ -n "$cid" ]]
+    [[ "$cid" =~ ^[0-9a-f]{64}$ ]] || return 1
+    docker rm --force --volumes "$cid" >/dev/null || return
+    rm -- "$cid_file"
+  fi
+}
+cleanup() {
+  local status=$?
+  cleanup_container || status=1
+  rm -rf -- "$scratch" || status=1
+  exit "$status"
+}
+trap cleanup EXIT
 mkdir "$scratch/input"
 python3 "$suite/materialize.py" "$inputs" "$scratch/input" "$SIGNED_SNAPSHOT"
 cp "$suite"/{lane.sh,inventory.py} "$scratch/input/"
@@ -25,18 +41,26 @@ cp "$inputs/workflows/tools/resource_report.py" "$scratch/input/"
 printf 'image-index=%s\namd64-manifest=%s\nsigned-bootstrap-tree=%s\n' "$index" "$IMAGE_AMD64" "$SIGNED_SNAPSHOT" > "$report/pinned-inputs"
 docker pull --platform linux/amd64 "$image"
 for lane in first different-second-root; do
-  local_root="$scratch/$lane"
-  mkdir "$local_root"
   # Measure inside the native container, not just the Docker client's process tree.
   status=0
-  docker run --rm --platform linux/amd64 --cpus=2 --label rpt_advanced.test=true \
+  docker run --cidfile "$cid_file" --platform linux/amd64 --cpus=2 --label rpt_advanced.test=true \
     -e GH_TOKEN -e IMAGE_AMD64 -e SIGNED_SNAPSHOT \
     -e DEPENDENCY_ACTION -e CANDIDATE_INSTALLER -e CONTROLLER_SOURCE \
     --mount "type=bind,source=$scratch/input,target=/$lane/input,readonly" \
-    --mount "type=bind,source=$local_root,target=/$lane" -w "/$lane" \
+    -w "/$lane" \
     "$image" python3 input/resource_report.py --label "candidate-cohort-$lane" \
     --output "evidence/resources" -- bash input/lane.sh 2>&1 | tee "$report/$lane.log" || status=$?
-  if [[ -d "$local_root/evidence" ]]; then cp -r "$local_root/evidence" "$report/$lane"; fi
+  if [[ -f "$cid_file" ]]; then
+    cid=$(cat "$cid_file")
+    [[ "$cid" =~ ^[0-9a-f]{64}$ ]]
+    mkdir -p "$report/$lane"
+    # docker cp without -a makes the report runner-owned. Packages stay in
+    # the disposable container and are removed with that exact container ID.
+    docker cp "$cid:/$lane/evidence/." "$report/$lane/" || { (( status != 0 )) || status=1; }
+    cleanup_container
+  else
+    (( status != 0 )) || status=1
+  fi
   (( status == 0 )) || exit "$status"
 done
 rc=0

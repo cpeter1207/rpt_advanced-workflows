@@ -39,7 +39,7 @@ shopt -s nullglob
 signed=(dependencies/packages/*.deb)
 (( ${#signed[@]} > 0 ))
 sha256sum -- "${signed[@]}" | sort > evidence/signed-before-candidates.sha256
-payload candidates bash input/build.sh "$MANIFEST_PATH" "$PWD/dependencies/packages"
+payload candidates bash input/candidate-action/build.sh "$MANIFEST_PATH" "$PWD/dependencies/packages"
 payload final-install bash input/install.sh
 sort evidence/apt-transactions.raw.tsv > evidence/apt-transactions.tsv
 versions > evidence/installed-after.tsv
@@ -54,6 +54,7 @@ versions > evidence/installed-after.tsv
   dpkg --version
   printf 'native-platform=%s\nsigned-archive=%s\n' "$IMAGE_AMD64" "$SIGNED_SNAPSHOT"
   printf 'candidate-installer=%s\ndependency-action=%s\ncontroller-source=%s\n' "$CANDIDATE_INSTALLER" "$DEPENDENCY_ACTION" "$CONTROLLER_SOURCE"
-  sha256sum input/manifest.json input/*.sh input/manifest.jq
+  sha256sum input/manifest.json input/*.sh
+  find input/candidate-action -type f -print0 | sort -z | xargs -0 sha256sum
 } > evidence/key-inputs
 python3 input/inventory.py "$MANIFEST_PATH" dependencies/packages evidence
