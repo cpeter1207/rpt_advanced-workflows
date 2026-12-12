@@ -184,7 +184,17 @@ class ResourceReport(unittest.TestCase):
     def test_suite_reuses_workloads_and_uploads_even_on_failure(self):
         root = REPORTER.parents[1]
         source = (root / ".github/workflows/quality.yml").read_text()
-        self.assertIn("command: make platform-verify", source)
+        self.assertIn("command: make --assume-old=distcheck platform-verify", source)
+        self.assertLess(
+            source.index("Verify target architecture"),
+            source.index("Check the extracted source archive"),
+        )
+        self.assertLess(
+            source.index("Check the extracted source archive"),
+            source.index("Package with resource observations"),
+        )
+        self.assertIn("command: make distcheck", source)
+        self.assertIn("steps.native-architecture.outcome == 'success'", source)
         self.assertRegex(
             source, r"(?m)^[ ]+command: (?:>-\n[ ]+)?make coverage(?:[ ]|$)"
         )
