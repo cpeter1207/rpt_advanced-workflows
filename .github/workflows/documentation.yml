@@ -29,6 +29,8 @@ jobs:
         uses: cpeter1207/rpt_advanced-workflows/.github/actions/install-shared-dependencies@main
         with:
           install: 'true'
+      - name: Provision pinned private Sofia for CI only
+        uses: cpeter1207/rpt_advanced-workflows/.github/actions/provision-private-sofia@main
       - name: Generate documentation for the main revision
         run: |
           make docs
