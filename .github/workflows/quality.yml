@@ -104,6 +104,7 @@ jobs:
             make coverage
             RPTADV_TURN_COVERAGE_RUNNER="$GITHUB_ACTION_PATH/../../../tools/run-turn-quality-container.sh"
             RPTADV_ECHO_COVERAGE_RUNNER="$GITHUB_ACTION_PATH/../../../tools/run-echo-quality-container.sh"
+            RPTADV_SA818_COVERAGE_RUNNER="$GITHUB_ACTION_PATH/../../../tools/run-sa818-quality-container.sh"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
