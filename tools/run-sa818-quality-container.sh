@@ -80,11 +80,12 @@ printf 'Running managed SA818 coverage in %s\n' "$image"
 docker container cp "$input/." "$container:/"
 status=0
 docker container start --attach "$container" || status=$?
+# Docker needs the peer's PTY bind source while archiving the stopped reviewer.
+docker container cp "$container:/fixture/profiles" "$work/profiles" || status=$?
 docker container stop --time 3 "$peer" >/dev/null || status=$?
 docker container logs "$peer"
 test "$(docker container wait "$peer")" -eq 0 || status=1
 
-docker container cp "$container:/fixture/profiles" "$work/profiles"
 set -- "$work/profiles/standalone-managed-commissioning-serial-"*.profraw
 for profile do
 	test -s "$profile"
