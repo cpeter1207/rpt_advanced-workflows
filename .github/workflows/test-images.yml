@@ -101,6 +101,19 @@ jobs:
             test "$(dpkg --print-architecture)" = "$EXPECTED_ARCH" &&
             asterisk -V && test -z "$(find /usr/lib -name app_rpt_advanced.so -print -quit)"
           '
+          if grep -q '^[[:space:]]*rpt-advanced-management (' production/debian/control; then
+            management=(dependencies/packages/management/rpt-advanced-management_*.deb)
+            [[ ${#management[@]} == 1 && -f "${management[0]}" ]]
+            helper=/usr/bin/rpt-advanced-store
+            sha256=$(dpkg-deb --fsys-tarfile "${management[0]}" |
+              tar -xOf - ".$helper" | sha256sum | cut -d' ' -f1)
+            printf '%s  %s\n' "$sha256" "$helper" |
+              docker run --rm -i --label rpt_advanced.test=true --user rpt-advanced "$INSTALLED" sh -ec '
+                test "$(dpkg-query -S /usr/bin/rpt-advanced-store)" = "rpt-advanced-management: /usr/bin/rpt-advanced-store"
+                test -x /usr/bin/rpt-advanced-store
+                sha256sum -c --strict -
+              '
+          fi
           # The installed stage inherits the clean runtime image. Compare its
           # actual readable catalog with the archive from signed APT intake.
           if grep -q '^[[:space:]]*rpt-advanced-defaults (' production/debian/control; then

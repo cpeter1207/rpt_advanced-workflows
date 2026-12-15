@@ -20,7 +20,9 @@ ENV PATH="/opt/cargo/bin:/opt/usbradioplus-quality/bin:${PATH}"
 COPY --from=dependencies . /tmp/dependencies/
 COPY tools/check_native_product_sdk.c /usr/local/libexec/rpt-advanced/check_native_product_sdk.c
 COPY tools/compiler_atomic.rs /usr/local/libexec/rpt-advanced/compiler_atomic.rs
-RUN printf '%s\n' \
+RUN set -- /tmp/dependencies/*.deb && \
+    if [ -d /tmp/dependencies/management ]; then set -- "$@" /tmp/dependencies/management/*.deb; fi && \
+    printf '%s\n' \
       'deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://deb.debian.org/debian trixie-backports main' \
       > /etc/apt/sources.list.d/rpt-compiler-backports.list && \
     printf '%s\n' \
@@ -31,7 +33,7 @@ RUN printf '%s\n' \
     apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       rustc/trixie-backports cargo/trixie-backports \
       curl ffmpeg jq libclang-dev libspeexdsp1 libspeexdsp-dev \
-      libsensors5 libsensors-dev libgpiod3 libgpiod-dev python3-pip sip-tester /tmp/dependencies/*.deb && \
+      libsensors5 libsensors-dev libgpiod3 libgpiod-dev python3-pip sip-tester "$@" && \
     rm -rf /var/lib/apt/lists/* /tmp/dependencies
 RUN python3 -m pip install --break-system-packages --no-cache-dir --disable-pip-version-check \
       --no-deps "ruff==${RUFF_VERSION}" && \

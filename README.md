@@ -63,6 +63,24 @@ build containers install that prerequisite before building EchoLink. The returne
 package set also contains the runtime for clean images; installed-source images
 reinstall their own freshly built packages over any same-version prerequisite.
 
+When `debian/control` declares `rpt-advanced-management (>= 0.1.0~alpha1-1)`,
+the dependency action reads the version floor from that checkout and downloads
+the helper package from the same signed Debian 13 index. Both a workspace
+checkout and `production/.github/dependencies.json` select this behavior.
+An unpublished, ambiguous, wrong-architecture or incompatible package stops
+the build. A checkout predating the ownership transfer keeps its existing
+controller-owned store helper.
+
+Native jobs with `install: 'true'` and quality images install the signed
+management package, Product ABI 3 and CLI from `dependencies/packages/management/`.
+The Product, CLI and existing jitter packages must match and be at least
+`0.1.0~alpha29-1`. The installed ASL3 test image stages only management from
+that directory in the transaction with the controller, CLI, Product and jitter
+built from the selected source. The image check verifies the installed
+`/usr/bin/rpt-advanced-store` owner and digest against the signed package.
+Release the management package to signed APT before enabling the dependency
+in the controller. Refresh both native images after the source transition.
+
 The functional-library extraction requires all nine providers and updated
 radio/GPIO owner releases, followed by refreshed USBRadioPlus consumer packages
 in the signed repository, before these dependency pins are merged and both

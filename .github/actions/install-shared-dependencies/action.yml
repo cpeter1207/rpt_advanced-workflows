@@ -77,6 +77,48 @@ runs:
           test "$(dpkg-deb -f "${defaults[0]}" Architecture)" = all
           dpkg --compare-versions "$(dpkg-deb -f "${defaults[0]}" Version)" ge 1.0.0-1
         fi
+        # Keep signed helper prerequisites out of the image's source-built
+        # package transaction and out of the candidate SDK bootstrap glob.
+        test ! -e management
+        if [[ -f "$GITHUB_WORKSPACE/$control" ]] &&
+          grep -q '^[[:space:]]*rpt-advanced-management (' "$GITHUB_WORKSPACE/$control"; then
+          floor=$(sed -n 's/^[[:space:]]*rpt-advanced-management (>= \([^)]*\)).*/\1/p' "$GITHUB_WORKSPACE/$control")
+          dpkg --compare-versions "$floor" ge 0.1.0~alpha1-1
+          arch=$(dpkg --print-architecture)
+          case "$arch" in amd64|arm64) ;; *) exit 1 ;; esac
+          multiarch=$(dpkg-architecture -qDEB_HOST_MULTIARCH)
+          signed_download() {
+            apt-get "${options[@]}" -o APT::Get::AllowUnauthenticated=false download "$@"
+          }
+          # EchoLink already brings the exact jitter package into bootstrap.
+          if ! compgen -G 'librptadv-jitter-adapter1_*.deb' >/dev/null; then
+            signed_download librptadv-jitter-adapter1
+          fi
+          jitter=(librptadv-jitter-adapter1_*.deb)
+          [[ ${#jitter[@]} == 1 && -f "${jitter[0]}" ]]
+          test "$(dpkg-deb -f "${jitter[0]}" Package)" = librptadv-jitter-adapter1
+          test "$(dpkg-deb -f "${jitter[0]}" Architecture)" = "$arch"
+          version=$(dpkg-deb -f "${jitter[0]}" Version)
+          dpkg --compare-versions "$version" ge 0.1.0~alpha29-1
+          mkdir "$temporary/management"
+          (
+            cd "$temporary/management"
+            signed_download rpt-advanced-management librptadv-product3 rpt-advanced-cli
+            verify_native() {
+              local name=$1 relation=$2 required=$3 path=$4
+              local archives=("${name}_"*.deb)
+              [[ ${#archives[@]} == 1 && -f "${archives[0]}" ]]
+              test "$(dpkg-deb -f "${archives[0]}" Package)" = "$name"
+              test "$(dpkg-deb -f "${archives[0]}" Architecture)" = "$arch"
+              dpkg --compare-versions "$(dpkg-deb -f "${archives[0]}" Version)" "$relation" "$required"
+              dpkg-deb --fsys-tarfile "${archives[0]}" | tar -tf - "./$path" >/dev/null
+            }
+            verify_native rpt-advanced-management ge "$floor" usr/bin/rpt-advanced-store
+            verify_native librptadv-product3 eq "$version" "usr/lib/$multiarch/rpt_advanced/librptadv_product.so.3"
+            verify_native rpt-advanced-cli eq "$version" usr/bin/rpt-advanced-cli
+          )
+          cp -R "$temporary/management" .
+        fi
         apt-get "${options[@]}" download "${released_usb[@]}" \
           librptadvremote1 librptadv-hamlib-adapter1 \
           librptadv-rnnoise-adapter1 librptadv-rnnoise-adapter-dev librnnoise0
@@ -150,7 +192,11 @@ runs:
         done
         if [[ "$INSTALL_PACKAGES" == true ]]; then
           apt-get update
-          DEBIAN_FRONTEND=noninteractive apt-get install --reinstall --allow-downgrades -y "$directory"/*.deb
+          packages=("$directory"/*.deb)
+          if [[ -d "$directory/management" ]]; then
+            packages+=("$directory/management"/*.deb)
+          fi
+          DEBIAN_FRONTEND=noninteractive apt-get install --reinstall --allow-downgrades -y "${packages[@]}"
           ldconfig
         fi
         printf 'package_directory=%s\n' "$directory" >> "$GITHUB_OUTPUT"
