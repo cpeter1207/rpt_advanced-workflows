@@ -27,8 +27,10 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
 FROM ghcr.io/cpeter1207/rpt-advanced-quality-debian${DEBIAN_VERSION}:latest AS build
 COPY --from=dependencies . /tmp/dependencies/
 COPY --from=sofia /sofia-packages/*.deb /tmp/dependencies/
-RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install --reinstall --allow-downgrades -y --no-install-recommends \
-      libssl-dev /tmp/dependencies/*.deb && \
+RUN set -- /tmp/dependencies/*.deb && \
+    if [ -d /tmp/dependencies/media-sdk ]; then set -- "$@" /tmp/dependencies/media-sdk/*.deb; fi && \
+    apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install --reinstall --allow-downgrades -y --no-install-recommends \
+      libssl-dev "$@" && \
     rm -rf /var/lib/apt/lists/* /tmp/dependencies
 WORKDIR /source
 # The caller binds this named context to the exact tested production revision.

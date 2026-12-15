@@ -90,6 +90,51 @@ runs:
           dpkg --compare-versions "$version" lt '2~'
           dpkg-deb --fsys-tarfile "${english[0]}" | tar -tf - ./usr/share/rpt-advanced/messages/v1/en-US.ftl >/dev/null
         fi
+        arch=$(dpkg --print-architecture)
+        case "$arch" in amd64|arm64) ;; *) exit 1 ;; esac
+        multiarch=$(dpkg-architecture -qDEB_HOST_MULTIARCH)
+        signed_download() {
+          apt-get "${options[@]}" -o APT::Get::AllowUnauthenticated=false download "$@"
+        }
+        verify_native() {
+          local name=$1 relation=$2 required=$3 path=$4
+          local archives=("${name}_"*.deb)
+          [[ ${#archives[@]} == 1 && -f "${archives[0]}" ]]
+          test "$(dpkg-deb -f "${archives[0]}" Package)" = "$name"
+          test "$(dpkg-deb -f "${archives[0]}" Architecture)" = "$arch"
+          dpkg --compare-versions "$(dpkg-deb -f "${archives[0]}" Version)" "$relation" "$required"
+          dpkg-deb --fsys-tarfile "${archives[0]}" | tar -tf - "./$path" >/dev/null
+        }
+        # Fetch only declared provider SDKs. Keep their exact runtime twins.
+        provider_pair() {
+          local runtime=$1 sdk=$2 floor=$3 library=$4 header=$5
+          signed_download "$runtime" "$sdk"
+          verify_native "$runtime" ge "$floor" "usr/lib/$multiarch/$library"
+          verify_native "$sdk" eq "$(dpkg-deb -f "${runtime}_"*.deb Version)" "usr/include/$header"
+        }
+        if [[ -f "$GITHUB_WORKSPACE/$control" ]]; then
+          for provider in status controllerapi media; do
+            base=librptadv$provider
+            floor=$(sed -n "s/^[[:space:]]*$base-dev (>= \\([^)]*\\)).*/\\1/p" "$GITHUB_WORKSPACE/$control")
+            [[ -n "$floor" ]] || continue
+            dpkg --compare-versions "$floor" ge 0.1.0~alpha1-1
+            provider_pair "${base}1" "$base-dev" "$floor" "$base.so.1" "rptadv$provider/rptadv$provider.h"
+            if [[ $provider == media ]]; then
+              # The installed controller supplies its own adapters. Only builders
+              # need the older released SDKs required by the development package.
+              mkdir media-sdk
+              mv librptadvmedia-dev_*.deb media-sdk/
+              (
+                cd media-sdk
+                for kind in file speech; do
+                  provider_pair "librptadv-$kind-adapter2" "librptadv-$kind-adapter-dev" \
+                    0.1.0~alpha30-1 "rpt_advanced/librptadv_${kind}_adapter.so.2" \
+                    "rpt_advanced/$kind/rptadv_${kind}_adapter.h"
+                done
+              )
+            fi
+          done
+        fi
         # Keep signed helper prerequisites out of the image's source-built
         # package transaction and out of the candidate SDK bootstrap glob.
         test ! -e management
@@ -97,12 +142,6 @@ runs:
           grep -q '^[[:space:]]*rpt-advanced-management (' "$GITHUB_WORKSPACE/$control"; then
           floor=$(sed -n 's/^[[:space:]]*rpt-advanced-management (>= \([^)]*\)).*/\1/p' "$GITHUB_WORKSPACE/$control")
           dpkg --compare-versions "$floor" ge 0.1.0~alpha1-1
-          arch=$(dpkg --print-architecture)
-          case "$arch" in amd64|arm64) ;; *) exit 1 ;; esac
-          multiarch=$(dpkg-architecture -qDEB_HOST_MULTIARCH)
-          signed_download() {
-            apt-get "${options[@]}" -o APT::Get::AllowUnauthenticated=false download "$@"
-          }
           # EchoLink already brings the exact jitter package into bootstrap.
           if ! compgen -G 'librptadv-jitter-adapter1_*.deb' >/dev/null; then
             signed_download librptadv-jitter-adapter1
@@ -117,15 +156,6 @@ runs:
           (
             cd "$temporary/management"
             signed_download rpt-advanced-management librptadv-product3 rpt-advanced-cli
-            verify_native() {
-              local name=$1 relation=$2 required=$3 path=$4
-              local archives=("${name}_"*.deb)
-              [[ ${#archives[@]} == 1 && -f "${archives[0]}" ]]
-              test "$(dpkg-deb -f "${archives[0]}" Package)" = "$name"
-              test "$(dpkg-deb -f "${archives[0]}" Architecture)" = "$arch"
-              dpkg --compare-versions "$(dpkg-deb -f "${archives[0]}" Version)" "$relation" "$required"
-              dpkg-deb --fsys-tarfile "${archives[0]}" | tar -tf - "./$path" >/dev/null
-            }
             verify_native rpt-advanced-management ge "$floor" usr/bin/rpt-advanced-store
             verify_native librptadv-product3 eq "$version" "usr/lib/$multiarch/rpt_advanced/librptadv_product.so.3"
             verify_native rpt-advanced-cli eq "$version" usr/bin/rpt-advanced-cli
@@ -206,6 +236,9 @@ runs:
         if [[ "$INSTALL_PACKAGES" == true ]]; then
           apt-get update
           packages=("$directory"/*.deb)
+          if [[ -d "$directory/media-sdk" ]]; then
+            packages+=("$directory/media-sdk"/*.deb)
+          fi
           if [[ -d "$directory/management" ]]; then
             packages+=("$directory/management"/*.deb)
           fi

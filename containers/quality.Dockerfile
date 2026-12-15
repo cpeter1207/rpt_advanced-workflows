@@ -21,6 +21,7 @@ COPY --from=dependencies . /tmp/dependencies/
 COPY tools/check_native_product_sdk.c /usr/local/libexec/rpt-advanced/check_native_product_sdk.c
 COPY tools/compiler_atomic.rs /usr/local/libexec/rpt-advanced/compiler_atomic.rs
 RUN set -- /tmp/dependencies/*.deb && \
+    if [ -d /tmp/dependencies/media-sdk ]; then set -- "$@" /tmp/dependencies/media-sdk/*.deb; fi && \
     if [ -d /tmp/dependencies/management ]; then set -- "$@" /tmp/dependencies/management/*.deb; fi && \
     printf '%s\n' \
       'deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://deb.debian.org/debian trixie-backports main' \
