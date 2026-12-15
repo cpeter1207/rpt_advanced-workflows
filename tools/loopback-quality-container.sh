@@ -42,15 +42,20 @@ create_loopback_container()
 		--label "$scope" "$@")
 }
 
-# Private reviewers still load packaged defaults from the normal service path.
+# Private reviewers use the same signed data files as the installed service.
 stage_loopback_defaults()
 {
-	catalog=usr/share/rpt-advanced/factory-defaults-v1.json
-	if [ -f debian/control ] && grep -q '^[[:space:]]*rpt-advanced-defaults (' debian/control; then
+	[ -f debian/control ] || return 0
+	for package in rpt-advanced-defaults rpt-advanced-lang-en-us; do
+		grep -q "^[[:space:]]*$package (" debian/control || continue
+		case "$package" in
+			rpt-advanced-defaults) catalog=usr/share/rpt-advanced/factory-defaults-v1.json ;;
+			rpt-advanced-lang-en-us) catalog=usr/share/rpt-advanced/messages/v1/en-US.ftl ;;
+		esac
 		test -s "$1/$catalog" || {
-			printf '%s\n' 'Signed factory defaults missing from coverage fixture SDK' >&2
+			printf 'Signed %s missing from coverage fixture SDK\n' "$package" >&2
 			return 1
 		}
 		install -Dm644 "$1/$catalog" "$2/$catalog"
-	fi
+	done
 }

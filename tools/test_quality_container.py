@@ -14,15 +14,22 @@ TURN_SCRIPT = SCRIPT.with_name("run-turn-quality-container.sh")
 
 class LoopbackDefaultsTests(unittest.TestCase):
     def test_catalog_is_staged_at_service_path_only_for_split_controller(self):
+        for package, path in (
+            ("rpt-advanced-defaults", "factory-defaults-v1.json"),
+            ("rpt-advanced-lang-en-us", "messages/v1/en-US.ftl"),
+        ):
+            with self.subTest(package=package):
+                self.check_catalog(package, Path("usr/share/rpt-advanced") / path)
+
+    def check_catalog(self, package, relative):
         helper = SCRIPT.with_name("loopback-quality-container.sh")
-        relative = Path("usr/share/rpt-advanced/factory-defaults-v1.json")
         for split, supplied in ((False, False), (False, True), (True, False), (True, True)):
             with self.subTest(split=split, supplied=supplied), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 control = root / "debian/control"
                 control.parent.mkdir()
                 control.write_text("Package: example\nDepends: libc6,\n" + (
-                    " rpt-advanced-defaults (>= 1.0.0-1),\n" if split else ""
+                    f" {package} (>= 1.0.0-1),\n" if split else ""
                 ))
                 sdk = root / "sdk" / relative
                 if supplied:
@@ -35,7 +42,7 @@ class LoopbackDefaultsTests(unittest.TestCase):
                 )
                 if split and not supplied:
                     self.assertNotEqual(result.returncode, 0)
-                    self.assertIn("Signed factory defaults missing", result.stderr)
+                    self.assertIn(f"Signed {package} missing", result.stderr)
                 else:
                     self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(target.exists(), split and supplied)

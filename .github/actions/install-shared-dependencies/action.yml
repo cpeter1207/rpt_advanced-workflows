@@ -77,6 +77,19 @@ runs:
           test "$(dpkg-deb -f "${defaults[0]}" Architecture)" = all
           dpkg --compare-versions "$(dpkg-deb -f "${defaults[0]}" Version)" ge 1.0.0-1
         fi
+        if [[ -f "$GITHUB_WORKSPACE/$control" ]] &&
+          grep -q '^[[:space:]]*rpt-advanced-lang-en-us (' "$GITHUB_WORKSPACE/$control"; then
+          apt-get "${options[@]}" -o APT::Get::AllowUnauthenticated=false download 'rpt-advanced-lang-en-us=1.*'
+          english=(rpt-advanced-lang-en-us_*.deb)
+          [[ ${#english[@]} == 1 && -f "${english[0]}" ]]
+          test "$(dpkg-deb -f "${english[0]}" Package)" = rpt-advanced-lang-en-us
+          test "$(dpkg-deb -f "${english[0]}" Architecture)" = all
+          test "$(dpkg-deb -f "${english[0]}" Multi-Arch)" = foreign
+          version=$(dpkg-deb -f "${english[0]}" Version)
+          dpkg --compare-versions "$version" ge 1.0.0-1
+          dpkg --compare-versions "$version" lt '2~'
+          dpkg-deb --fsys-tarfile "${english[0]}" | tar -tf - ./usr/share/rpt-advanced/messages/v1/en-US.ftl >/dev/null
+        fi
         # Keep signed helper prerequisites out of the image's source-built
         # package transaction and out of the candidate SDK bootstrap glob.
         test ! -e management
