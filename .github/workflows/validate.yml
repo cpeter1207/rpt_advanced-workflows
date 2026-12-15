@@ -18,6 +18,8 @@ jobs:
         run: python3 tools/test_release_index_dispatch.py
       - name: Verify signed radio product inputs
         run: python3 tools/test_radio_product_dependencies.py
+      - name: Verify signed appliance helper and install cohorts
+        run: python3 tools/test_management_dependencies.py
       - name: Verify focused coverage runner
         run: python3 tools/test_focused_coverage.py
       - name: Verify constrained quality launcher

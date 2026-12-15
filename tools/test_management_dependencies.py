@@ -1,0 +1,260 @@
+#!/usr/bin/env python3
+"""Exercise signed management intake without contacting or installing on a host."""
+
+import os
+import subprocess
+import tempfile
+import textwrap
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+ACTION = (ROOT / ".github/actions/install-shared-dependencies/action.yml").read_text()
+CONTROL = '        control="$(dirname -- "$MANIFEST_PATH")/../debian/control"'
+DOWNLOAD = (
+    CONTROL
+    + ACTION.split(CONTROL, 1)[1].split(
+        '        apt-get "${options[@]}" download "${released_usb[@]}"', 1
+    )[0]
+)
+INSTALL = 'if [[ "$INSTALL_PACKAGES" == true ]]; then'
+INSTALL = (
+    INSTALL
+    + ACTION.split(INSTALL, 1)[1].split("        printf 'package_directory=", 1)[0]
+)
+MANAGEMENT = "rpt-advanced-management"
+PRODUCT = "librptadv-product3"
+CLI = "rpt-advanced-cli"
+JITTER = "librptadv-jitter-adapter1"
+FLOOR = "0.1.0~alpha29-1"
+FIRST = "0.1.0~alpha1-1"
+SPLIT = "Package: rpt-advanced\nDepends: libc6,\n rpt-advanced-management (>= 0.1.0~alpha1-1),\n"
+APT = r"""
+set -euo pipefail
+temporary=$(mktemp -d)
+trap 'rm -rf "$temporary"' EXIT
+options=(-o 'Dir::Etc::sourcelist=signed-fixture')
+apt-get() {
+  test "$1 $2" = '-o Dir::Etc::sourcelist=signed-fixture'
+  test "$3 $4 $5" = '-o APT::Get::AllowUnauthenticated=false download'
+  shift 5
+  for package do
+    printf '%s\n' "$package" >>"$GITHUB_WORKSPACE/log"
+    test "$package" != "$UNPUBLISHED" || return 100
+    cp "$GITHUB_WORKSPACE/repo/${package}_"*.deb .
+  done
+}
+"""
+
+
+class ManagementDependencies(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.output = self.root / "packages"
+        self.output.mkdir()
+        self.repo = self.root / "repo"
+        self.repo.mkdir()
+        self.arch = subprocess.check_output(
+            ["dpkg", "--print-architecture"], text=True
+        ).strip()
+        self.triplet = subprocess.check_output(
+            ["dpkg-architecture", "-qDEB_HOST_MULTIARCH"], text=True
+        ).strip()
+        self.paths = {
+            MANAGEMENT: "usr/bin/rpt-advanced-store",
+            PRODUCT: f"usr/lib/{self.triplet}/rpt_advanced/librptadv_product.so.3",
+            CLI: "usr/bin/rpt-advanced-cli",
+            JITTER: "usr/lib/jitter",
+        }
+        for name in self.paths:
+            self.fixture(name, FIRST if name == MANAGEMENT else FLOOR)
+
+    def fixture(self, name, version, *, arch=None, omit=False, duplicate=False):
+        arch = arch or self.arch
+        if not duplicate:
+            for old in self.repo.glob(name + "_*.deb"):
+                old.unlink()
+        with tempfile.TemporaryDirectory() as work:
+            tree = Path(work)
+            (tree / "DEBIAN").mkdir()
+            (tree / "DEBIAN/control").write_text(
+                f"Package: {name}\nVersion: {version}\nArchitecture: {arch}\nMaintainer: Test <test@example.invalid>\nDescription: fixture\n"
+            )
+            if not omit:
+                data = tree / self.paths[name]
+                data.parent.mkdir(parents=True)
+                data.write_text(name)
+                data.chmod(0o755)
+            subprocess.run(
+                [
+                    "dpkg-deb",
+                    "--build",
+                    "--root-owner-group",
+                    tree,
+                    self.repo / f"{name}_{version}_{arch}.deb",
+                ],
+                capture_output=True,
+                check=True,
+            )
+
+    def download(self, layout=".", control=SPLIT, missing="", *, jitter=True):
+        source = self.root / layout
+        (source / ".github").mkdir(parents=True, exist_ok=True)
+        (source / "debian").mkdir(exist_ok=True)
+        (source / "debian/control").write_text(control)
+        (source / ".github/dependencies.json").write_text("[]")
+        if jitter:
+            for previous in self.output.glob(JITTER + "_*.deb"):
+                previous.unlink()
+            archive = next(self.repo.glob(JITTER + "_*.deb"))
+            (self.output / archive.name).write_bytes(archive.read_bytes())
+        return subprocess.run(
+            ["bash", "-c", APT + textwrap.dedent(DOWNLOAD)],
+            cwd=self.root,
+            env=dict(
+                os.environ,
+                GITHUB_WORKSPACE=str(self.root),
+                MANIFEST_PATH=f"{layout}/.github/dependencies.json",
+                directory=str(self.output),
+                UNPUBLISHED=missing,
+            ),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def test_legacy_source_does_not_request_a_management_package(self):
+        result = self.download(control="Package: rpt-advanced\nDepends: libc6\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.root / "log").exists())
+        self.assertFalse((self.output / "management").exists())
+
+    def test_nested_source_uses_signed_packages_and_existing_bootstrap(self):
+        result = self.download("production")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertCountEqual(
+            (self.root / "log").read_text().splitlines(), [MANAGEMENT, PRODUCT, CLI]
+        )
+        self.assertCountEqual(
+            [p.name.split("_")[0] for p in (self.output / "management").glob("*.deb")],
+            [MANAGEMENT, PRODUCT, CLI],
+        )
+        self.assertEqual(len(list(self.output.glob("*.deb"))), 1)
+
+    def test_native_integration_installs_helper_and_released_provider_together(self):
+        result = self.download(jitter=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        log = self.root / "install"
+        fake = r"""
+set -eu
+apt-get() {
+    if [[ $1 == update ]]; then return; fi
+    printf '%s\n' "$@" > "$INSTALL_LOG"
+}
+ldconfig() { :; }
+"""
+        result = subprocess.run(
+            ["bash", "-c", fake + textwrap.dedent(INSTALL)],
+            cwd=self.root,
+            env=dict(
+                os.environ,
+                INSTALL_PACKAGES="true",
+                directory=str(self.output),
+                INSTALL_LOG=str(log),
+            ),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertCountEqual(
+            [
+                Path(line).name.split("_")[0]
+                for line in log.read_text().splitlines()
+                if line.endswith(".deb")
+            ],
+            [MANAGEMENT, PRODUCT, CLI, JITTER],
+        )
+
+    def test_a_missing_release_blocks_new_sources_even_when_the_controller_is_available(
+        self,
+    ):
+        result = self.download(missing=MANAGEMENT)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.output / "management").exists())
+
+    def test_stale_mixed_or_ambiguous_artifacts_fail_closed(self):
+        for name, version, kwargs in [
+            (MANAGEMENT, "0.1.0~alpha0-1", {}),
+            (MANAGEMENT, FIRST, {"arch": "all"}),
+            (MANAGEMENT, FIRST, {"omit": True}),
+            (MANAGEMENT, "0.1.0~alpha2-1", {"duplicate": True}),
+            (PRODUCT, "0.1.0~alpha28-1", {}),
+            (CLI, "0.1.0~alpha28-1", {}),
+            (JITTER, "0.1.0~alpha28-1", {}),
+            (PRODUCT, FLOOR, {"omit": True}),
+        ]:
+            with self.subTest(package=name, version=version, options=kwargs):
+                self.fixture(name, version, **kwargs)
+                self.assertNotEqual(self.download().returncode, 0)
+                self.assertFalse((self.output / "management").exists())
+                self.fixture(name, FIRST if name == MANAGEMENT else FLOOR)
+
+    def test_source_checkout_can_raise_the_dependency_floor(self):
+        self.assertNotEqual(
+            self.download(control=SPLIT.replace("alpha1", "alpha2")).returncode, 0
+        )
+
+
+class InstalledImage(unittest.TestCase):
+    def test_only_the_signed_helper_joins_the_source_package_transaction(self):
+        image = (ROOT / "containers/test.Dockerfile").read_text()
+        marker = "python3 /tmp/stage_test_image_packages.py / /test-packages"
+        stage = image.split(marker, 1)[1].split("\n\nFROM ", 1)[0]
+        stage = stage.replace("/tmp/dependencies/", "dependencies/")
+        stage = stage.replace("/test-packages", "test-packages")
+        for split, count in ((False, 0), (True, 0), (True, 1), (True, 2)):
+            with (
+                self.subTest(split=split, count=count),
+                tempfile.TemporaryDirectory() as work,
+            ):
+                root = Path(work)
+                (root / "debian").mkdir()
+                (root / "debian/control").write_text(
+                    SPLIT if split else "Package: rpt-advanced\n"
+                )
+                output = root / "test-packages"
+                output.mkdir()
+                if count:
+                    signed = root / "dependencies/management"
+                    signed.mkdir(parents=True)
+                    for name in (PRODUCT, CLI):
+                        (signed / f"{name}_old_amd64.deb").touch()
+                        (output / f"{name}_source_amd64.deb").touch()
+                    for i in range(count):
+                        (signed / f"{MANAGEMENT}_{i}_amd64.deb").touch()
+                result = subprocess.run(
+                    ["sh", "-ec", "true" + stage],
+                    cwd=root,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(
+                    result.returncode == 0, not split or count == 1, result.stderr
+                )
+                self.assertFalse(list(output.glob("*_old_*.deb")))
+                self.assertEqual(
+                    len(list(output.glob(MANAGEMENT + "_*.deb"))), int(count == 1)
+                )
+
+    def test_quality_image_adds_the_helper_and_its_released_runtime_as_one_set(self):
+        image = (ROOT / "containers/quality.Dockerfile").read_text()
+        self.assertIn("/tmp/dependencies/management/*.deb", image)
+        self.assertIn('sip-tester "$@"', image)
+
+
+if __name__ == "__main__":
+    unittest.main()

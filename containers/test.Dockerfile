@@ -38,7 +38,14 @@ RUN DEB_BUILD_OPTIONS=nocheck dpkg-buildpackage -us -uc -b && \
 
 FROM build AS runtime-packages
 COPY tools/stage_test_image_packages.py /tmp/stage_test_image_packages.py
-RUN python3 /tmp/stage_test_image_packages.py / /test-packages
+# Use the source-built Product, jitter and CLI. Only the helper package comes
+# from the signed management set in this installation transaction.
+RUN --mount=from=dependencies,target=/tmp/dependencies,ro \
+    python3 /tmp/stage_test_image_packages.py / /test-packages && \
+    if grep -q '^[[:space:]]*rpt-advanced-management (' debian/control; then \
+      set -- /tmp/dependencies/management/rpt-advanced-management_*.deb; \
+      test "$#" -eq 1 && cp "$1" /test-packages/; \
+    fi
 
 FROM clean AS installed
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
@@ -64,7 +71,12 @@ COPY --from=build \
 RUN module="$(dpkg-query -L app-rpt-advanced | grep '/asterisk/modules/app_rpt_advanced[.]so$')" && \
     test -f "$module" && \
     mkdir -p examples && \
-    ln -s /usr/bin/rpt-advanced-store build/rpt-advanced-store && \
+    test -x /usr/bin/rpt-advanced-store && \
+    case "$(dpkg-query -S /usr/bin/rpt-advanced-store)" in \
+      rpt-advanced-management:*) : ;; \
+      rpt-advanced:*) ln -s /usr/bin/rpt-advanced-store build/rpt-advanced-store ;; \
+      *) exit 1 ;; \
+    esac && \
     install -m 0755 build/chan_rpt_fixture.so "${module%/*}/chan_rpt_fixture.so" && \
     cp /usr/share/doc/rpt-advanced/examples/rpt_advanced.service.json examples/ && \
     printf '%s\n' "${module%/*}" > .module-directory && \
