@@ -88,6 +88,15 @@ Multi-Arch field and installed path. Coverage and installed-image tests
 read `/usr/share/rpt-advanced/messages/v1/en-US.ftl` from that package.
 Older checkouts continue to supply their own English messages.
 
+Declare a minimum version for each extracted provider in Debian
+`Build-Depends`, one dependency per line. The action downloads the
+matching status, controller API and media runtime and development packages
+from the same signed index. It checks each native pair's version, header
+and SONAME path. Omit these repositories from the source candidate
+manifest. The media development package and its exact file and speech
+adapter pairs go only to builders. Clean installations use the released
+media runtime with the controller's newly built adapter packages.
+
 The functional-library extraction requires all nine providers and updated
 radio/GPIO owner releases, followed by refreshed USBRadioPlus consumer packages
 in the signed repository, before these dependency pins are merged and both

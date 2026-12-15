@@ -134,6 +134,68 @@ class ManagementDependencies(unittest.TestCase):
             check=False,
         )
 
+    def provider(self, name, version=FIRST):
+        runtime = f"librptadv{name}1"
+        sdk = f"librptadv{name}-dev"
+        self.paths[runtime] = f"usr/lib/{self.triplet}/librptadv{name}.so.1"
+        self.paths[sdk] = f"usr/include/rptadv{name}/rptadv{name}.h"
+        self.fixture(runtime, version)
+        self.fixture(sdk, version)
+        return f" librptadv{name}-dev (>= {version}),\n"
+
+    def test_status_and_authoring_use_declared_signed_pairs_only(self):
+        control = self.provider("status") + self.provider("controllerapi")
+        result = self.download(layout="production", control=control)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            {p.name.split("_")[0] for p in self.output.iterdir()},
+            {JITTER, "librptadvstatus1", "librptadvstatus-dev",
+             "librptadvcontrollerapi1", "librptadvcontrollerapi-dev"},
+        )
+
+    def test_declared_provider_rejects_missing_wrong_and_mismatched_sdk(self):
+        control = self.provider("status")
+        name = "librptadvstatus-dev"
+        self.assertNotEqual(self.download(control=control, missing=name).returncode, 0)
+        for version, kwargs in (
+            (FIRST, {"arch": "all"}),
+            (FIRST, {"omit": True}),
+            ("0.1.0~alpha2-1", {}),
+        ):
+            self.fixture(name, version, **kwargs)
+            with self.subTest(version=version, kwargs=kwargs):
+                self.assertNotEqual(self.download(control=control).returncode, 0)
+        control = self.provider("status", "0.1.0~alpha0-1")
+        self.assertNotEqual(self.download(control=control.replace("alpha0", "alpha1")).returncode, 0)
+
+    def test_media_build_inputs_stay_out_of_clean_runtime(self):
+        control = self.provider("media")
+        adapters = {"librptadvmedia-dev"}
+        for kind in ("file", "speech"):
+            base = f"librptadv-{kind}-adapter"
+            lib = f"usr/lib/{self.triplet}/rpt_advanced/librptadv_{kind}_adapter.so.2"
+            self.paths[base + "2"] = lib
+            self.paths[base + "-dev"] = f"usr/include/rpt_advanced/{kind}/rptadv_{kind}_adapter.h"
+            for suffix in ("2", "-dev"):
+                self.fixture(base + suffix, "0.1.0~alpha30-1")
+                adapters.add(base + suffix)
+        result = self.download(control=control)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            {p.name.split("_")[0] for p in self.output.glob("*.deb")},
+            {JITTER, "librptadvmedia1"},
+        )
+        self.assertEqual(
+            {p.name.split("_")[0] for p in (self.output / "media-sdk").glob("*.deb")},
+            adapters,
+        )
+        self.assertIn('packages+=("$directory/media-sdk"/*.deb)', INSTALL)
+        self.assertIn("/tmp/dependencies/media-sdk/*.deb", (ROOT / "containers/quality.Dockerfile").read_text())
+        docker = (ROOT / "containers/test.Dockerfile").read_text()
+        clean, build = docker.split(" AS build\n")
+        self.assertNotIn("media-sdk", clean)
+        self.assertIn("/tmp/dependencies/media-sdk/*.deb", build)
+
     def test_legacy_source_does_not_request_a_management_package(self):
         result = self.download(control="Package: rpt-advanced\nDepends: libc6\n")
         self.assertEqual(result.returncode, 0, result.stderr)
