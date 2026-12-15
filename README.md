@@ -81,6 +81,13 @@ built from the selected source. The image check verifies the installed
 Release the management package to signed APT before enabling the dependency
 in the controller. Refresh both native images after the source transition.
 
+Checkouts that declare `rpt-advanced-lang-en-us` require the version 1
+catalog from signed APT. Publish the data package before changing the
+controller dependency. The action validates its version, architecture,
+Multi-Arch field and installed path. Coverage and installed-image tests
+read `/usr/share/rpt-advanced/messages/v1/en-US.ftl` from that package.
+Older checkouts continue to supply their own English messages.
+
 The functional-library extraction requires all nine providers and updated
 radio/GPIO owner releases, followed by refreshed USBRadioPlus consumer packages
 in the signed repository, before these dependency pins are merged and both

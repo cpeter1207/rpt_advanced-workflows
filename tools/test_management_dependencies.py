@@ -23,6 +23,8 @@ INSTALL = (
     + ACTION.split(INSTALL, 1)[1].split("        printf 'package_directory=", 1)[0]
 )
 MANAGEMENT = "rpt-advanced-management"
+LANG = "rpt-advanced-lang-en-us"
+ENGLISH = f" {LANG} (>= 1.0.0-1), {LANG} (<< 2~),\n"
 PRODUCT = "librptadv-product3"
 CLI = "rpt-advanced-cli"
 JITTER = "librptadv-jitter-adapter1"
@@ -39,6 +41,10 @@ apt-get() {
   test "$3 $4 $5" = '-o APT::Get::AllowUnauthenticated=false download'
   shift 5
   for package do
+    if [[ "$package" == rpt-advanced-lang-en-us* ]]; then
+      test "$package" = 'rpt-advanced-lang-en-us=1.*'
+      package=rpt-advanced-lang-en-us
+    fi
     printf '%s\n' "$package" >>"$GITHUB_WORKSPACE/log"
     test "$package" != "$UNPUBLISHED" || return 100
     cp "$GITHUB_WORKSPACE/repo/${package}_"*.deb .
@@ -70,8 +76,10 @@ class ManagementDependencies(unittest.TestCase):
         }
         for name in self.paths:
             self.fixture(name, FIRST if name == MANAGEMENT else FLOOR)
+        self.paths[LANG] = "usr/share/rpt-advanced/messages/v1/en-US.ftl"
+        self.fixture(LANG, "1.0.0-1", arch="all", multi="foreign")
 
-    def fixture(self, name, version, *, arch=None, omit=False, duplicate=False):
+    def fixture(self, name, version, *, arch=None, multi=None, omit=False, duplicate=False):
         arch = arch or self.arch
         if not duplicate:
             for old in self.repo.glob(name + "_*.deb"):
@@ -81,6 +89,7 @@ class ManagementDependencies(unittest.TestCase):
             (tree / "DEBIAN").mkdir()
             (tree / "DEBIAN/control").write_text(
                 f"Package: {name}\nVersion: {version}\nArchitecture: {arch}\nMaintainer: Test <test@example.invalid>\nDescription: fixture\n"
+                + (f"Multi-Arch: {multi}\n" if multi else "")
             )
             if not omit:
                 data = tree / self.paths[name]
@@ -143,8 +152,32 @@ class ManagementDependencies(unittest.TestCase):
         )
         self.assertEqual(len(list(self.output.glob("*.deb"))), 1)
 
+    def test_english_catalog_uses_signed_apt_once_across_dependency_stanzas(self):
+        result = self.download("production", control=SPLIT + ENGLISH * 2)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertCountEqual(
+            (self.root / "log").read_text().splitlines(), [MANAGEMENT, PRODUCT, CLI, LANG]
+        )
+        archive = next(self.repo.glob(LANG + "_*.deb"))
+        self.assertEqual((self.output / archive.name).read_bytes(), archive.read_bytes())
+
+    def test_required_catalog_rejects_absent_or_incompatible_packages(self):
+        self.assertEqual(self.download(control=ENGLISH, missing=LANG).returncode, 100)
+        for version, arch, multi, omit in (
+            ("0.9-1", "all", "foreign", False),
+            ("2.0-1", "all", "foreign", False),
+            ("1.0.0-1", self.arch, "foreign", False),
+            ("1.0.0-1", "all", None, False),
+            ("1.0.0-1", "all", "foreign", True),
+        ):
+            with self.subTest(version=version, arch=arch, multi=multi, omit=omit):
+                for previous in self.output.glob(LANG + "_*.deb"):
+                    previous.unlink()
+                self.fixture(LANG, version, arch=arch, multi=multi, omit=omit)
+                self.assertNotEqual(self.download(control=ENGLISH).returncode, 0)
+
     def test_native_integration_installs_helper_and_released_provider_together(self):
-        result = self.download(jitter=False)
+        result = self.download(control=SPLIT + ENGLISH, jitter=False)
         self.assertEqual(result.returncode, 0, result.stderr)
         log = self.root / "install"
         fake = r"""
@@ -175,7 +208,7 @@ ldconfig() { :; }
                 for line in log.read_text().splitlines()
                 if line.endswith(".deb")
             ],
-            [MANAGEMENT, PRODUCT, CLI, JITTER],
+            [MANAGEMENT, PRODUCT, CLI, JITTER, LANG],
         )
 
     def test_a_missing_release_blocks_new_sources_even_when_the_controller_is_available(

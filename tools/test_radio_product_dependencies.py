@@ -65,14 +65,14 @@ ldconfig() { :; }
                 ["install", "--reinstall", "--allow-downgrades", "-y", str(archive)],
             )
 
-    def defaults_fixture(self, root):
+    def defaults_fixture(self, root, package="rpt-advanced-defaults", path="factory-defaults-v1.json"):
         source = root / "payload"
         (source / "DEBIAN").mkdir(parents=True)
         (source / "DEBIAN/control").write_text(
-            "Package: rpt-advanced-defaults\nVersion: 1.0.0-1\nArchitecture: all\n"
+            f"Package: {package}\nVersion: 1.0.0-1\nArchitecture: all\n"
             "Maintainer: Fixture <fixture@example.invalid>\nDescription: Test catalog\n"
         )
-        data = source / "usr/share/rpt-advanced/factory-defaults-v1.json"
+        data = source / "usr/share/rpt-advanced" / path
         data.parent.mkdir(parents=True)
         data.write_bytes(b'{"fixture":true}\n')
         archive = root / "fixture.deb"
@@ -102,50 +102,57 @@ apt-get() {
 """
         for layout in (".", "production"):
             for split, published in ((False, False), (True, False), (True, True)):
-                with self.subTest(layout=layout, split=split, published=published):
-                    with tempfile.TemporaryDirectory() as directory:
-                        root = Path(directory)
-                        deb, _ = self.defaults_fixture(root)
-                        checkout = root / layout
-                        (checkout / ".github").mkdir(parents=True)
-                        (checkout / ".github/dependencies.json").write_text("[]\n")
-                        (checkout / "debian").mkdir()
-                        (checkout / "debian/control").write_text(
-                            "Package: librptadv-product3\nDepends: libc6,\n"
-                            + (
-                                " rpt-advanced-defaults (>= 1.0.0-1), rpt-advanced-defaults (<< 2~),\n"
-                                if split else " libssl3,\n"
-                            )
+                with self.subTest(layout=layout, split=split, published=published), tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    deb, _ = self.defaults_fixture(root)
+                    checkout = root / layout
+                    (checkout / ".github").mkdir(parents=True)
+                    (checkout / ".github/dependencies.json").write_text("[]\n")
+                    (checkout / "debian").mkdir()
+                    (checkout / "debian/control").write_text(
+                        "Package: librptadv-product3\nDepends: libc6,\n"
+                        + (
+                            " rpt-advanced-defaults (>= 1.0.0-1), rpt-advanced-defaults (<< 2~),\n"
+                            if split else " libssl3,\n"
                         )
-                        output = root / "packages"
-                        output.mkdir()
-                        log = root / "apt.log"
-                        result = subprocess.run(
-                            ["bash", "-ec", apt + code],
-                            cwd=root,
-                            env=dict(
-                                os.environ,
-                                GITHUB_WORKSPACE=directory,
-                                MANIFEST_PATH=f"{layout}/.github/dependencies.json",
-                                directory=str(output),
-                                APT_LOG=str(log),
-                                FIXTURE=str(deb),
-                                PUBLISHED=str(int(published)),
-                            ),
-                            capture_output=True,
-                            text=True,
-                            check=False,
-                        )
-                        self.assertEqual(result.returncode, 100 if split and not published else 0)
-                        self.assertEqual(log.exists(), split)
-                        selected = list(output.glob("*.deb"))
-                        if split and published:
-                            self.assertEqual(len(selected), 1)
-                            self.assertEqual(selected[0].read_bytes(), deb.read_bytes())
-                        else:
-                            self.assertEqual(selected, [])
+                    )
+                    output = root / "packages"
+                    output.mkdir()
+                    log = root / "apt.log"
+                    result = subprocess.run(
+                        ["bash", "-ec", apt + code],
+                        cwd=root,
+                        env=dict(
+                            os.environ,
+                            GITHUB_WORKSPACE=directory,
+                            MANIFEST_PATH=f"{layout}/.github/dependencies.json",
+                            directory=str(output),
+                            APT_LOG=str(log),
+                            FIXTURE=str(deb),
+                            PUBLISHED=str(int(published)),
+                        ),
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertEqual(result.returncode, 100 if split and not published else 0)
+                    self.assertEqual(log.exists(), split)
+                    selected = list(output.glob("*.deb"))
+                    if split and published:
+                        self.assertEqual(len(selected), 1)
+                        self.assertEqual(selected[0].read_bytes(), deb.read_bytes())
+                    else:
+                        self.assertEqual(selected, [])
 
     def test_installed_image_checks_the_exact_package_payload_as_service_user(self):
+        for package, path in (
+            ("rpt-advanced-defaults", "factory-defaults-v1.json"),
+            ("rpt-advanced-lang-en-us", "messages/v1/en-US.ftl"),
+        ):
+            with self.subTest(package=package):
+                self.check_installed_catalog(package, path)
+
+    def check_installed_catalog(self, package, path):
         file = ROOT / ".github/workflows/test-images.yml"
         start = "          # The installed stage inherits the clean runtime image."
         end = '          docker run --rm --label rpt_advanced.test=true "$INSTALLED"'
@@ -153,11 +160,11 @@ apt-get() {
         check = textwrap.dedent(start + s.split(start, 1)[1].split(end, 1)[0])
         docker = r"""
 docker() {
-    [[ "$*" == *'--user rpt-advanced '* && "$*" == *'EXPECTED_DEFAULTS_VERSION=1.0.0-1 '* &&
+    [[ "$*" == *'--user rpt-advanced '* && "$*" == *'EXPECTED_VERSION=1.0.0-1 '* &&
        "$*" == *'installed-image sh -ec '* && "$*" == *'sha256sum -c --strict -'* ]]
     printf '%s\n' "$*" > "$RUN_LOG"
     read -r expected name
-    [[ "$name" == /usr/share/rpt-advanced/factory-defaults-v1.json ]]
+    [[ "$name" == "/usr/share/rpt-advanced/$EXPECTED_PATH" ]]
     printf '%s  %s\n' "$expected" "$INSTALLED_CATALOG" | sha256sum -c --strict -
 }
 """
@@ -167,37 +174,37 @@ docker() {
             (True, True, True),
             (True, True, False),
         ):
-            with self.subTest(split=split, archive=archive, matching=matching):
-                with tempfile.TemporaryDirectory() as directory:
-                    root = Path(directory)
-                    deb, data = self.defaults_fixture(root)
-                    (root / "production/debian").mkdir(parents=True)
-                    (root / "production/debian/control").write_text(
-                        "Package: librptadv-product3\nDepends: libc6,\n"
-                        + (" rpt-advanced-defaults (>= 1.0.0-1),\n" if split else " libssl3,\n")
-                    )
-                    if archive:
-                        packages = root / "dependencies/packages"
-                        packages.mkdir(parents=True)
-                        (packages / "rpt-advanced-defaults_1.0.0-1_all.deb").write_bytes(deb.read_bytes())
-                    installed = root / "installed.json"
-                    installed.write_bytes(data.read_bytes() if matching else b'{"changed":true}\n')
-                    run = root / "docker.log"
-                    result = subprocess.run(
-                        ["bash", "-euo", "pipefail", "-c", docker + check],
-                        cwd=root,
-                        env=dict(
-                            os.environ,
-                            INSTALLED="installed-image",
-                            INSTALLED_CATALOG=str(installed),
-                            RUN_LOG=str(run),
-                        ),
-                        capture_output=True,
-                        text=True,
-                        check=False,
-                    )
-                    self.assertEqual(result.returncode, int(split and not (archive and matching)), result.stderr)
-                    self.assertEqual(run.exists(), split and archive)
+            with self.subTest(split=split, archive=archive, matching=matching), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                deb, data = self.defaults_fixture(root, package, path)
+                (root / "production/debian").mkdir(parents=True)
+                (root / "production/debian/control").write_text(
+                    "Package: librptadv-product3\nDepends: libc6,\n"
+                    + (f" {package} (>= 1.0.0-1),\n" if split else " libssl3,\n")
+                )
+                if archive:
+                    packages = root / "dependencies/packages"
+                    packages.mkdir(parents=True)
+                    (packages / f"{package}_1.0.0-1_all.deb").write_bytes(deb.read_bytes())
+                installed = root / "installed.json"
+                installed.write_bytes(data.read_bytes() if matching else b'{"changed":true}\n')
+                run = root / "docker.log"
+                result = subprocess.run(
+                    ["bash", "-euo", "pipefail", "-c", docker + check],
+                    cwd=root,
+                    env=dict(
+                        os.environ,
+                        INSTALLED="installed-image",
+                        INSTALLED_CATALOG=str(installed),
+                        EXPECTED_PATH=path,
+                        RUN_LOG=str(run),
+                    ),
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(result.returncode, int(split and not (archive and matching)), result.stderr)
+                self.assertEqual(run.exists(), split and archive)
 
     def test_apt_revalidates_metadata_without_disabling_index_hashes(self):
         source = (

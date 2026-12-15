@@ -115,21 +115,24 @@ jobs:
               '
           fi
           # The installed stage inherits the clean runtime image. Compare its
-          # actual readable catalog with the archive from signed APT intake.
-          if grep -q '^[[:space:]]*rpt-advanced-defaults (' production/debian/control; then
-            defaults=(dependencies/packages/rpt-advanced-defaults_*_all.deb)
-            [[ ${#defaults[@]} == 1 && -f "${defaults[0]}" ]]
-            catalog=/usr/share/rpt-advanced/factory-defaults-v1.json
-            version=$(dpkg-deb -f "${defaults[0]}" Version)
-            sha256=$(dpkg-deb --fsys-tarfile "${defaults[0]}" |
+          # installed version and readable bytes with each signed data package.
+          verify_catalog() {
+            local package=$1 catalog=$2 version sha256
+            grep -q "^[[:space:]]*$package (" production/debian/control || return 0
+            local archives=(dependencies/packages/"${package}"_*_all.deb)
+            [[ ${#archives[@]} == 1 && -f "${archives[0]}" ]]
+            version=$(dpkg-deb -f "${archives[0]}" Version)
+            sha256=$(dpkg-deb --fsys-tarfile "${archives[0]}" |
               tar -xOf - ".$catalog" | sha256sum | cut -d' ' -f1)
             printf '%s  %s\n' "$sha256" "$catalog" |
               docker run --rm -i --label rpt_advanced.test=true --user rpt-advanced \
-                -e "EXPECTED_DEFAULTS_VERSION=$version" "$INSTALLED" sh -ec '
-                  test "$(dpkg-query -W -f="\${Version}" rpt-advanced-defaults)" = "$EXPECTED_DEFAULTS_VERSION"
+                -e "PACKAGE=$package" -e "EXPECTED_VERSION=$version" "$INSTALLED" sh -ec '
+                  test "$(dpkg-query -W -f="\${Version}" "$PACKAGE")" = "$EXPECTED_VERSION"
                   sha256sum -c --strict -
                 '
-          fi
+          }
+          verify_catalog rpt-advanced-defaults /usr/share/rpt-advanced/factory-defaults-v1.json
+          verify_catalog rpt-advanced-lang-en-us /usr/share/rpt-advanced/messages/v1/en-US.ftl
           docker run --rm --label rpt_advanced.test=true "$INSTALLED"
           docker push "$CLEAN"
           docker push "$INSTALLED"
