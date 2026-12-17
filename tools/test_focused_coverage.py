@@ -77,7 +77,6 @@ class FocusedCoverage(unittest.TestCase):
     def test_changed_adapter_packages_can_be_measured_separately(self):
         source = WORKFLOW.read_text()
         for package in [
-            "rptadv-asterisk-adapter",
             "rptadv-jitter-adapter",
             "rptadv-file-adapter",
             "rptadv-speech-adapter",
@@ -252,7 +251,7 @@ stage_loopback_api "$WORK_ROOT/out"
             self.assertEqual(run().returncode, 0)
             self.assertFalse((root / "out/usr/bin/rpt-advanced-api").exists())
             floor = "Depends: rpt-advanced-api (>= 0.1.0~alpha3-1)\n"
-            control.write_text(f"Package: rpt-advanced\n{floor}\nPackage: app-rpt-advanced\n{floor}")
+            control.write_text(f"Package: rpt-advanced\n{floor}")
             self.assertNotEqual(run({"VERIFY_STATUS": "1"}).returncode, 0)
             self.assertFalse((root / "out/usr/bin/rpt-advanced-api").exists())
             result = run()

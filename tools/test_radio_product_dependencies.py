@@ -158,7 +158,7 @@ apt-get() {
     def check_installed_package(self, package, path, subdir, arch):
         file = ROOT / ".github/workflows/test-images.yml"
         start = "          verify_signed_file() {"
-        end = '          docker run --rm --label rpt_advanced.test=true "$INSTALLED"'
+        end = '          if [[ "$CLEAN_KIND" == standalone ]]; then'
         s = file.read_text()
         check = textwrap.dedent(start + s.split(start, 1)[1].split(end, 1)[0])
         docker = r"""

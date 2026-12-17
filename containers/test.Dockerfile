@@ -6,6 +6,19 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
       debhelper dh-autoreconf libglib2.0-dev libssl-dev && \
     DEB_BUILD_OPTIONS='nocheck parallel=2' python3 /tmp/package_release_sofia.py /sofia-packages
 
+FROM debian:${DEBIAN_VERSION} AS clean-standalone
+ARG DEBIAN_VERSION
+# Conservative defaults also apply when these images run outside the local launcher.
+ENV CARGO_BUILD_JOBS=1 RUST_TEST_THREADS=1 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+# Associate published images with the production repository so its workflow
+# token owns the corresponding GHCR packages.
+LABEL org.opencontainers.image.source="https://github.com/cpeter1207/rpt_advanced"
+COPY --from=dependencies . /tmp/dependencies/
+COPY --from=sofia /sofia-packages/libsofia-sip-ua0_*.deb /tmp/dependencies/
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      ca-certificates /tmp/dependencies/*.deb && \
+    rm -rf /var/lib/apt/lists/* /tmp/dependencies
+
 FROM debian:${DEBIAN_VERSION} AS clean
 ARG DEBIAN_VERSION
 # Conservative defaults also apply when these images run outside the local launcher.
@@ -36,14 +49,16 @@ WORKDIR /source
 # The caller binds this named context to the exact tested production revision.
 COPY --from=production . ./
 RUN DEB_BUILD_OPTIONS=nocheck dpkg-buildpackage -us -uc -b && \
-    make build/chan_rpt_fixture.so build/asterisk-fixture/libusbradioplus_asterisk.so.1
+    if grep -Fxq "Package: app-rpt-advanced" debian/control; then \
+      make build/chan_rpt_fixture.so build/asterisk-fixture/libusbradioplus_asterisk.so.1; \
+    fi
 
 FROM build AS runtime-packages
 COPY tools/stage_test_image_packages.py /tmp/stage_test_image_packages.py
 # Keep the source-built Product, jitter and CLI. The helper and API service
 # come from signed packages only when required by the tested controller.
 RUN --mount=from=dependencies,target=/tmp/dependencies,ro \
-    python3 /tmp/stage_test_image_packages.py / /test-packages && \
+    python3 /tmp/stage_test_image_packages.py / /test-packages debian/control && \
     if grep -q '^[[:space:]]*rpt-advanced-management (' debian/control; then \
       set -- /tmp/dependencies/management/rpt-advanced-management_*.deb; \
       test "$#" -eq 1 && cp "$1" /test-packages/; \
@@ -94,3 +109,14 @@ RUN module="$(dpkg-query -L app-rpt-advanced | grep '/asterisk/modules/app_rpt_a
     links="$(ldd "$module")" && printf '%s\n' "$links" && \
     ! printf '%s\n' "$links" | grep -q '=> not found'
 CMD ["sh", "-ec", "RPT_TEST_MODULE_DIR=$(cat .module-directory) && export RPT_TEST_MODULE_DIR && python3 tests/test_rust_asterisk_lifecycle.py && python3 tests/test_asterisk_integration.py && python3 tests/test_link_integration.py"]
+
+FROM clean-standalone AS installed-standalone
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      ffmpeg openssl python3 && rm -rf /var/lib/apt/lists/*
+COPY --from=runtime-packages /test-packages/ /tmp/packages/
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install --reinstall -y --no-install-recommends /tmp/packages/*.deb && \
+    rm -rf /var/lib/apt/lists/* /tmp/packages
+RUN ldconfig
+# Execute only the installed provider-health entry point, never unprovisioned hardware.
+USER rpt-advanced
+CMD ["/usr/bin/rpt-advanced", "--check-providers"]

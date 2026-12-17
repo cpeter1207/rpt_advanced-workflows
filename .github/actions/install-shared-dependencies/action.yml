@@ -18,6 +18,9 @@ inputs:
     default: 'false'
 
 outputs:
+  external-sip:
+    description: Whether the declared external SIP SDK and its matching native runtime passed signed intake.
+    value: ${{ steps.signed.outputs.external_sip }}
   package-directory:
     value: ${{ steps.dependencies.outputs.package_directory }}
 
@@ -145,6 +148,33 @@ runs:
               )
             fi
           done
+        fi
+        if [[ -f "$GITHUB_WORKSPACE/$control" ]]; then
+          build_depends=$(awk '/^Build-Depends:/ { ongoing = 1; sub(/^Build-Depends:[[:space:]]*/, " "); print; next } !/^[[:space:]]/ { ongoing = 0 } ongoing { print }' "$GITHUB_WORKSPACE/$control")
+          provider_floor() {
+            sed -n "s/^[[:space:]]*$1 (>= \\([^)]*\\)).*/\\1/p" <<< "$build_depends"
+          }
+          gateway_floor=$(provider_floor librptadv-gateway-pcm-dev)
+          if [[ -n "$gateway_floor" ]]; then
+            dpkg --compare-versions "$gateway_floor" ge 0.1.0~alpha2-1
+            provider_pair librptadv-gateway-pcm1 librptadv-gateway-pcm-dev "$gateway_floor" \
+              librptadv_gateway_pcm.so.1 rptadv_gateway_pcm_v1.h
+          fi
+          crosspoint_floor=$(provider_floor librptadv-audio-crosspoint-dev)
+          if [[ -n "$crosspoint_floor" ]]; then
+            dpkg --compare-versions "$crosspoint_floor" ge 0.1.1
+            provider_pair librptadv-audio-crosspoint1 librptadv-audio-crosspoint-dev "$crosspoint_floor" \
+              librptadv_audio_crosspoint.so.1 rptadv_audio_crosspoint_v1.h
+          fi
+          sip_floor=$(provider_floor librptadv-sip-adapter-dev)
+          if [[ -n "$sip_floor" ]]; then
+            dpkg --compare-versions "$sip_floor" ge 0.1.0~alpha1-1
+            provider_pair librptadv-sip-adapter2 librptadv-sip-adapter-dev "$sip_floor" \
+              librptadv_sip_adapter.so.2 rptadv-sip-adapter/rptadv_sip_adapter.h
+            signed_download libsofia-sip-ua0
+            verify_native libsofia-sip-ua0 ge 1.13.19 usr/lib/libsofia-sip-ua.so.0
+            printf 'external_sip=true\n' >> "$GITHUB_OUTPUT"
+          fi
         fi
         # Keep signed helper prerequisites out of the image's source-built
         # package transaction and out of the candidate SDK bootstrap glob.

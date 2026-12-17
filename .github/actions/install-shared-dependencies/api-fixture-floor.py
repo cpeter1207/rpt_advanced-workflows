@@ -1,4 +1,4 @@
-"""Read the common direct API runtime dependency of the two controller hosts."""
+"""Read the direct API runtime dependency of the selected controller source."""
 from email.parser import Parser
 from pathlib import Path
 import re
@@ -13,11 +13,15 @@ FLOOR = re.compile(r"rpt-advanced-api\s*\(>=\s*([0-9][\w.+:~\-]*)\s*\)", re.ASCI
 def api_floor(control):
     fields = "\n".join(line for line in control.splitlines() if not line.startswith("#"))
     floors = {}
+    hosts = set()
     for stanza in re.split(r"\n\s*\n", fields):
         row = Parser().parsestr(stanza)
         host = row.get("Package")
         if host not in HOSTS:
             continue
+        if host in hosts:
+            raise ValueError(f"{host}: duplicate package entry")
+        hosts.add(host)
         for clause in row.get("Depends", "").split(","):
             if not API.search(clause):
                 continue
@@ -27,8 +31,8 @@ def api_floor(control):
             floors[host] = match[1]
     if not floors:
         return ""
-    if set(floors) != HOSTS or len(set(floors.values())) != 1:
-        raise ValueError("Standalone and Asterisk controller API dependency floors must match")
+    if "rpt-advanced" not in hosts or set(floors) != hosts or len(set(floors.values())) != 1:
+        raise ValueError("Controller API dependency floors must match across the selected hosts")
     return next(iter(floors.values()))
 
 
