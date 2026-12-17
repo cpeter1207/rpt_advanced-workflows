@@ -12,6 +12,11 @@ on:
         type: boolean
         required: false
         default: false
+      phone_systemd_fixtures:
+        description: Run the Standalone phone fixtures once with the signed systemd gateway.
+        type: boolean
+        required: false
+        default: false
 permissions:
   contents: read
 jobs:
@@ -68,12 +73,28 @@ jobs:
         env:
           EXPECTED_ARCH: ${{ matrix.arch }}
         run: test "$(dpkg --print-architecture)" = "$EXPECTED_ARCH"
+      - name: Stage offline phone systemd prerequisites
+        if: ${{ inputs.phone_systemd_fixtures && matrix.task == 'verify' && !(inputs.amd64_suite_in_coverage && matrix.arch == 'amd64') }}
+        uses: cpeter1207/rpt_advanced-workflows/.github/actions/resource-report@main
+        with:
+          label: phone-systemd-inputs-${{ matrix.arch }}
+          command: >-
+            apt-get install -y --no-install-recommends docker-cli &&
+            "$GITHUB_ACTION_PATH/../../../tools/stage-phone-systemd-apt.sh"
+            "$GITHUB_WORKSPACE/dependencies/packages/phone-systemd" libgsm1 libspandsp2t64
       - name: Build, test, and stage installation with resource observations
         if: ${{ matrix.task == 'verify' }}
+        env:
+          RPTADV_COVERAGE_JOB_CONTAINER: ${{ job.container.id }}
+          RPTADV_USE_MANAGED_PHONE_FIXTURES: ${{ inputs.phone_systemd_fixtures }}
         uses: cpeter1207/rpt_advanced-workflows/.github/actions/resource-report@main
         with:
           label: platform-verify-debian13-${{ matrix.arch }}
-          command: make --assume-old=distcheck ${{ inputs.amd64_suite_in_coverage && matrix.arch == 'amd64' && 'platform-release-verify' || 'platform-verify' }}
+          command: >-
+            if [ "$RPTADV_USE_MANAGED_PHONE_FIXTURES" = true ]; then
+            export RPTADV_PHONE_FIXTURE_RUNNER="$GITHUB_ACTION_PATH/../../../tools/run-phone-quality-container.sh";
+            fi;
+            make --assume-old=distcheck ${{ inputs.amd64_suite_in_coverage && matrix.arch == 'amd64' && 'platform-release-verify' || 'platform-verify' }}
       # Check the source archive before dpkg generates files below debian/.
       - name: Check the extracted source archive
         if: ${{ matrix.task == 'package' }}
@@ -107,13 +128,28 @@ jobs:
         uses: cpeter1207/rpt_advanced-workflows/.github/actions/provision-private-sofia@main
       - name: Install the Docker client for isolated coverage fixtures
         run: apt-get install -y --no-install-recommends docker-cli
+      - name: Stage offline systemd fixture prerequisites for coverage
+        env:
+          RPTADV_USE_MANAGED_PHONE_FIXTURES: ${{ inputs.phone_systemd_fixtures }}
+        uses: cpeter1207/rpt_advanced-workflows/.github/actions/resource-report@main
+        with:
+          label: signed-systemd-fixture-inputs-amd64
+          command: >-
+            if [ -d dependencies/packages/webrtc-fixture ] || [ "$RPTADV_USE_MANAGED_PHONE_FIXTURES" = true ]; then
+            "$GITHUB_ACTION_PATH/../../../tools/stage-phone-systemd-apt.sh"
+            "$GITHUB_WORKSPACE/dependencies/packages/phone-systemd" libgsm1 libspandsp2t64
+            ; fi
       - name: Collect amd64 coverage with resource observations
         uses: cpeter1207/rpt_advanced-workflows/.github/actions/resource-report@main
         env:
           RPTADV_COVERAGE_JOB_CONTAINER: ${{ job.container.id }}
+          RPTADV_USE_MANAGED_PHONE_FIXTURES: ${{ inputs.phone_systemd_fixtures }}
         with:
           label: coverage-debian13-amd64
           command: >-
+            if [ "$RPTADV_USE_MANAGED_PHONE_FIXTURES" = true ]; then
+            export RPTADV_PHONE_FIXTURE_RUNNER="$GITHUB_ACTION_PATH/../../../tools/run-phone-quality-container.sh";
+            fi;
             make coverage
             RPTADV_TURN_COVERAGE_RUNNER="$GITHUB_ACTION_PATH/../../../tools/run-turn-quality-container.sh"
             RPTADV_ECHO_COVERAGE_RUNNER="$GITHUB_ACTION_PATH/../../../tools/run-echo-quality-container.sh"

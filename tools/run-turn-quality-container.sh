@@ -15,40 +15,85 @@ profile_dir=$(dirname "${LLVM_PROFILE_FILE:?expected the canonical coverage envi
 . "$(dirname "$0")/loopback-quality-container.sh"
 prepare_loopback_container webrtc-relay
 
+input="$work/input"
 multiarch=$(dpkg-architecture -qDEB_HOST_MULTIARCH)
 runtime_lib="/fixture/runtime/usr/lib/$multiarch:/fixture/runtime/lib/$multiarch"
+runtime_path='/fixture/runtime/usr/sbin:/fixture/runtime/usr/bin:/usr/sbin:/usr/bin:/sbin:/bin'
 set -- /fixture/run-webrtc-turn.py --inside /fixture/runtime/usr/bin/turnserver /fixture/webrtc_relay
+systemd_worker=false
 if [ -n "$reviewer" ]; then
 	workspace=$(pwd -P)
-	source="$work/input$workspace"
-	sdk="$work/input/fixture/sdk"
+	test -f debian/control
+	source="$input$workspace"
+	sdk="$input/fixture/sdk"
 	mkdir -p "$source/rust/product" "$source/build" "$sdk"
-	# Match the source and provider paths embedded in the native coverage build.
+	# Match precisely the source and library paths embedded in the native build.
 	cp --parents tests/managed_station_fixture/run_reviews.py tests/managed_station_fixture/audio.c \
-		tests/managed_station_fixture/gpio.c tests/test_sip_registration.py \
+		tests/managed_station_fixture/gpio.c tests/sip_digest_fixture.py \
 		rust/peer-support/tests/https-pki.sh "$source"
 	cp build/rpt-advanced build/librptadv_*.so.* "$source/build/"
-	cp "$reviewer" "$work/input/fixture/product-reviewer"
+	cp "$reviewer" "$input/fixture/product-reviewer"
 	for package in dependencies/packages/*.deb; do
 		dpkg-deb -x "$package" "$sdk"
 	done
-	stage_loopback_defaults "$sdk" "$work/input"
-	stage_loopback_api "$work/input"
-	set -- "$@" /fixture/product-reviewer "$workspace/build/rpt-advanced" \
-		"$workspace/tests/managed_station_fixture/run_reviews.py"
-	set -- --env "RPT_ADVANCED_LIBDIR=$workspace/build" \
-		--env "CC=cc -I/fixture/sdk/usr/include -I/fixture/sdk/usr/include/$multiarch" \
-		--entrypoint /fixture/api-entrypoint "$image" /usr/bin/python3 "$@"
+	stage_loopback_defaults "$sdk" "$input"
+	stage_loopback_api "$input"
 	runtime_lib="$workspace/build:/fixture/sdk/usr/lib/$multiarch:$runtime_lib"
+	if grep -q '^[[:space:]]*rpt-advanced-webrtc-gateway (' debian/control; then
+		# Dependency and genuine PID 1 are mandatory for the external-worker cutover.
+		systemd_worker=true
+		project=dependencies/packages/webrtc-fixture
+		(cd "$project" && sha256sum --strict -c SHA256SUMS)
+		install -d "$input/fixture/webrtc-signed"
+		cp "$project/"*.deb "$input/fixture/webrtc-signed/"
+		stage_loopback_systemd "$input" dependencies/packages/phone-systemd
+		install -Dm644 "$(dirname "$0")/run-turn-with-signed-systemd.py" "$input/fixture/turn-systemd.py"
+		printf '%s\n' "$workspace" "$runtime_lib" "$runtime_path" "$multiarch" >"$input/fixture/turn-config"
+		cat >"$input/fixture/run" <<'RUN'
+#!/bin/bash
+set -euo pipefail
+test "$(cat /proc/1/comm)" = systemd
+test "$(ls /sys/class/net)" = lo
+dpkg -i /fixture/webrtc-signed/*.deb
+for package in rpt-advanced-webrtc-gateway librptadv-gateway-pcm1 librptadv-jitter-adapter1 librptadv-codec-opus1; do
+    test "$(dpkg-query -W -f='${db:Status-Abbrev}' "$package")" = 'ii '
+    test -z "$(dpkg --verify "$package")"
+done
+mapfile -t config </fixture/turn-config
+test "${#config[@]}" = 4
+workspace=${config[0]}
+# Only the test parent gets the fixture SDK paths: boot/PID1 and the signed
+# socket worker retain the normal Debian library search paths.
+export LD_LIBRARY_PATH="${config[1]}" PATH="${config[2]}"
+export CC="cc -I/fixture/sdk/usr/include -I/fixture/sdk/usr/include/${config[3]}"
+export RPT_ADVANCED_LIBDIR="$workspace/build"
+export RUST_TEST_THREADS=1
+export LLVM_PROFILE_FILE=/fixture/profiles/webrtc-relay-%p.profraw
+export RPTADV_TURN_COVERAGE_DIRECTORY=/fixture/profiles
+cd "$workspace"
+/fixture/api-entrypoint /usr/bin/python3 -B /fixture/turn-systemd.py /fixture/run-webrtc-turn.py \
+    /fixture/runtime/usr/bin/turnserver /fixture/webrtc_relay /fixture/product-reviewer \
+    "$workspace/build/rpt-advanced" "$workspace/tests/managed_station_fixture/run_reviews.py"
+RUN
+	else
+		set -- "$@" /fixture/product-reviewer "$workspace/build/rpt-advanced" \
+			"$workspace/tests/managed_station_fixture/run_reviews.py"
+		set -- --env "RPT_ADVANCED_LIBDIR=$workspace/build" \
+			--env "CC=cc -I/fixture/sdk/usr/include -I/fixture/sdk/usr/include/$multiarch" \
+			--entrypoint /fixture/api-entrypoint "$image" /usr/bin/python3 "$@"
+	fi
 else
 	set -- --entrypoint /usr/bin/python3 "$image" "$@"
 fi
-create_loopback_container \
-	--env RUST_TEST_THREADS=1 --env 'LLVM_PROFILE_FILE=/fixture/profiles/webrtc-relay-%p.profraw' \
-	--env RPTADV_TURN_COVERAGE_DIRECTORY=/fixture/profiles \
-	--env "LD_LIBRARY_PATH=$runtime_lib" \
-	--env 'PATH=/fixture/runtime/usr/sbin:/fixture/runtime/usr/bin:/usr/sbin:/usr/bin:/sbin:/bin' \
-	"$@"
+if [ "$systemd_worker" = true ]; then
+	create_loopback_systemd_container
+else
+	create_loopback_container \
+		--env RUST_TEST_THREADS=1 --env 'LLVM_PROFILE_FILE=/fixture/profiles/webrtc-relay-%p.profraw' \
+		--env RPTADV_TURN_COVERAGE_DIRECTORY=/fixture/profiles \
+		--env "LD_LIBRARY_PATH=$runtime_lib" --env "PATH=$runtime_path" \
+		"$@"
+fi
 
 # Resolve signed Debian packages against the untouched sibling image and extract
 # their files without installing coturn or running package services.
@@ -67,7 +112,12 @@ cp "$relay_test" "$work/input/fixture/webrtc_relay"
 sha256sum "$fixture" "$relay_test"
 printf 'Running TURN coverage in %s\n' "$image"
 docker container cp "$work/input/." "$container:/"
-docker container start --attach "$container"
+timeout 300 docker container start --attach "$container" > "$work/guest.log" 2>&1 || status=$?
+cat "$work/guest.log"
+[ "${status:-0}" -eq 0 ]
+if [ "$systemd_worker" = true ]; then
+	grep -Fq PRODUCT_REAL_SIGNED_WEBRTC_COTURN_PASS "$work/guest.log"
+fi
 docker container cp "$container:/fixture/profiles" "$work/profiles"
 udp_profile="$work/profiles/webrtc-relay-udp.profraw"
 tcp_profile="$work/profiles/webrtc-relay-tcp.profraw"

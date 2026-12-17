@@ -176,6 +176,49 @@ runs:
             printf 'external_sip=true\n' >> "$GITHUB_OUTPUT"
           fi
         fi
+        # Real systemd phone fixtures consume only these authenticated APT
+        # archives; do not install or activate the worker in the job container.
+        if [[ -f "$GITHUB_WORKSPACE/$control" ]] &&
+          grep -q '^[[:space:]]*rpt-advanced-phone-gateway (' "$GITHUB_WORKSPACE/$control"; then
+          phone_floor=$(sed -n 's/^[[:space:]]*rpt-advanced-phone-gateway (>= \([^)]*\)).*/\1/p' "$GITHUB_WORKSPACE/$control")
+          dpkg --compare-versions "$phone_floor" ge 0.1.0~alpha1-1
+          mkdir phone-fixture
+          (
+            cd phone-fixture
+            signed_download rpt-advanced-phone-gateway librptadv-sip-adapter2 librptadv-gateway-pcm1 \
+              librptadv-jitter-adapter1 librptadv-iax2-client2 librptadv-codec-gsm1 \
+              librptadv-codec-pcm1 librptadv-codec-spandsp1 librptadv-codec-ilbc1 \
+              librptadv-codec-g7111 librptadv-ilbc2-2 libsofia-sip-ua0
+            verify_native rpt-advanced-phone-gateway ge "$phone_floor" usr/libexec/rpt-advanced-phone-gateway
+            verify_native rpt-advanced-phone-gateway ge "$phone_floor" usr/lib/systemd/system/rpt-advanced-phone-gateway.socket
+            verify_native librptadv-sip-adapter2 ge 0.1.0~alpha1-1 "usr/lib/$multiarch/librptadv_sip_adapter.so.2"
+            verify_native librptadv-gateway-pcm1 ge 0.1.0~alpha2-1 "usr/lib/$multiarch/librptadv_gateway_pcm.so.1"
+            for archive in ./*.deb; do
+              test "$(dpkg-deb -f "$archive" Architecture)" = "$arch"
+            done
+            sha256sum ./*.deb > SHA256SUMS
+          )
+        fi
+        # The existing Product TURN review uses the real released worker.
+        # Consume the authenticated archive only; never start it in the job container.
+        if [[ -f "$GITHUB_WORKSPACE/$control" ]] &&
+          grep -q '^[[:space:]]*rpt-advanced-webrtc-gateway (' "$GITHUB_WORKSPACE/$control"; then
+          webrtc_floor=$(sed -n 's/^[[:space:]]*rpt-advanced-webrtc-gateway (>= \([^)]*\)).*/\1/p' "$GITHUB_WORKSPACE/$control")
+          dpkg --compare-versions "$webrtc_floor" ge 0.1.0~alpha1-1
+          mkdir webrtc-fixture
+          (
+            cd webrtc-fixture
+            signed_download rpt-advanced-webrtc-gateway librptadv-gateway-pcm1 \
+              librptadv-jitter-adapter1 librptadv-codec-opus1
+            verify_native rpt-advanced-webrtc-gateway ge "$webrtc_floor" usr/libexec/rpt-advanced-webrtc-gateway
+            verify_native rpt-advanced-webrtc-gateway ge "$webrtc_floor" usr/lib/systemd/system/rpt-advanced-webrtc-gateway.socket
+            verify_native librptadv-gateway-pcm1 ge 0.1.0~alpha2-1 "usr/lib/$multiarch/librptadv_gateway_pcm.so.1"
+            for archive in ./*.deb; do
+              test "$(dpkg-deb -f "$archive" Architecture)" = "$arch"
+            done
+            sha256sum ./*.deb > SHA256SUMS
+          )
+        fi
         # Keep signed helper prerequisites out of the image's source-built
         # package transaction and out of the candidate SDK bootstrap glob.
         test ! -e management

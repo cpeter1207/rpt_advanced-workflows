@@ -186,7 +186,7 @@ if args and args[0] == "run":
 
 
 class TurnProfileTests(unittest.TestCase):
-    def run_turn(self, profile_state="complete", product_state=None):
+    def run_turn(self, profile_state="complete", product_state=None, signed=None):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             output = root / "output"
@@ -210,8 +210,20 @@ def location(spec):
 if command == ["container", "inspect"]:
     print("sha256:test-quality-image")
 elif command == ["container", "create"]:
+    assert not (root / "create-args").exists(), "second TURN sibling selected"
     (root / "create-args").write_text(json.dumps(args))
-    pattern, = (a.split("=", 1)[1] for a in args if a.startswith("LLVM_PROFILE_FILE="))
+    signed = os.environ.get("MOCK_SIGNED_TURN")
+    if signed:
+        # The signed path must not quietly boot the legacy Python/API entrypoint.
+        assert "--privileged" in args and "--network" in args, args
+        assert args[args.index("--network") + 1] == "none"
+        assert args[args.index("--cgroupns") + 1] == "private"
+        assert not {"--volume", "-v", "--mount", "--pid"} & set(args)
+        assert args[args.index("--entrypoint") + 1] == "/bin/sh" and args[-1] == "/fixture/boot"
+        pattern = "/fixture/profiles/webrtc-relay-%p.profraw"
+    else:
+        assert "--privileged" not in args
+        pattern, = (a.split("=", 1)[1] for a in args if a.startswith("LLVM_PROFILE_FILE="))
     (root / "profile-path").write_text(pattern)
     directory = next(
         (
@@ -233,7 +245,18 @@ elif command == ["container", "cp"]:
     else:
         shutil.copyfile(source, target)
 elif command == ["container", "start"]:
+    assert not (root / "started").exists(), "second TURN fixture start"
+    (root / "started").touch()
     pattern = (root / "profile-path").read_text()
+    signed = os.environ.get("MOCK_SIGNED_TURN")
+    if signed:
+        for file in ("boot", "run", "managed-fixture.service", "turn-systemd.py", "product-reviewer"):
+            assert (root / "fixture" / file).is_file(), file
+        assert "--inside" not in (root / "fixture/run").read_text()
+        assert "/fixture/api-entrypoint" in (root / "fixture/run").read_text()
+        if signed == "boot-failed":
+            print("mock native systemd boot refused")
+            raise SystemExit(1)
     state = os.environ["TURN_PROFILE_STATE"]
     if state == "partial":
         directory = (root / "coverage-directory").read_text()
@@ -243,15 +266,19 @@ elif command == ["container", "start"]:
         )
         (root / name.lstrip("/")).write_bytes(b"udp fixture")
     elif state != "missing":
-        for pid, content in (("101", b"udp fixture"), ("102", b"tcp fixture")):
+        for pid, content in (("udp" if signed else "101", b"udp fixture"),
+                             ("tcp" if signed else "102", b"tcp fixture")):
             profile = root / pattern.replace("%p", pid).lstrip("/")
             profile.write_bytes(content if state == "complete" else b"")
     create = json.loads((root / "create-args").read_text())
     product = os.environ.get("PRODUCT_TURN_PROFILE_STATE")
     if product:
-        assert create[-3] == "/fixture/product-reviewer", create
-        for item in create[-3:]:
-            assert (root / item.lstrip("/")).is_file(), item
+        if not signed:
+            assert create[-3] == "/fixture/product-reviewer", create
+            for item in create[-3:]:
+                assert (root / item.lstrip("/")).is_file(), item
+        else:
+            print("PRODUCT_REAL_SIGNED_WEBRTC_COTURN_PASS")
         assert "--network" in create and create[create.index("--network") + 1] == "none"
         if product != "missing":
             profiles = root / "fixture/profiles/product"
@@ -300,17 +327,38 @@ elif command not in (["container", "ls"], ["container", "rm"]):
                 (root / "mock-rustup/lib").mkdir()
                 for name in (
                     "build/rpt-advanced",
+                    "debian/control",
                     "build/librptadv_product.so.3",
                     "dependencies/packages/test.deb",
                     "rust/peer-support/tests/https-pki.sh",
                     "tests/managed_station_fixture/audio.c",
                     "tests/managed_station_fixture/gpio.c",
                     "tests/managed_station_fixture/run_reviews.py",
-                    "tests/test_sip_registration.py",
+                    "tests/sip_digest_fixture.py",
                 ):
                     staged = workspace / name
                     staged.parent.mkdir(parents=True, exist_ok=True)
                     staged.touch()
+                control = "Package: rpt-advanced\nDepends: libc6\n"
+                if signed:
+                    control = (
+                        "Package: rpt-advanced\nDepends: libc6,\n"
+                        " rpt-advanced-webrtc-gateway (>= 0.1.0~alpha1-1),\n"
+                    )
+                    product_environment["MOCK_SIGNED_TURN"] = signed
+                    for folder in ("webrtc-fixture", "phone-systemd"):
+                        packages = workspace / "dependencies/packages" / folder
+                        packages.mkdir()
+                        fake_archive = packages / "mock-signed-package.deb"
+                        if signed == "missing-archive" and folder == "webrtc-fixture":
+                            continue
+                        fake_archive.write_bytes(b"")
+                        digest = (
+                            "0" * 64 if signed == "corrupt-archive" and folder == "webrtc-fixture"
+                            else "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+                        )
+                        (packages / "SHA256SUMS").write_text(f"{digest}  ./{fake_archive.name}\n")
+                (workspace / "debian/control").write_text(control)
                 reviewer = root / "product-reviewer"
                 reviewer.touch()
                 args.append(reviewer)
@@ -333,6 +381,10 @@ elif command not in (["container", "ls"], ["container", "rm"]):
                 capture_output=True,
             )
             profiles = sorted(path.read_bytes() for path in output.glob("*.profraw"))
+            if signed in {"missing-archive", "corrupt-archive"}:
+                self.assertFalse((container / "create-args").exists())
+            elif signed:
+                self.assertTrue((container / "started").exists())
             return completed, profiles
 
     def test_turn_process_profiles_are_both_collected(self):
@@ -353,6 +405,19 @@ elif command not in (["container", "ls"], ["container", "rm"]):
         self.assertEqual(
             profiles, [b"foreground", b"reviewer", b"tcp fixture", b"udp fixture"]
         )
+
+    def test_external_webrtc_fixture_never_falls_back_to_legacy_runner(self):
+        completed, profiles = self.run_turn(product_state="complete", signed="ready")
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(profiles, [b"foreground", b"reviewer", b"tcp fixture", b"udp fixture"])
+        for failure in ("missing-archive", "corrupt-archive", "boot-failed"):
+            with self.subTest(failure=failure):
+                completed, profiles = self.run_turn(product_state="complete", signed=failure)
+                self.assertNotEqual(completed.returncode, 0, completed.stdout)
+                self.assertEqual(profiles, [])
+                self.assertNotIn("PRODUCT_REAL_SIGNED_WEBRTC_COTURN_PASS", completed.stdout)
+                if failure == "boot-failed":
+                    self.assertIn("mock native systemd boot refused", completed.stdout)
 
     def test_product_turn_requires_the_expected_foreground_profile(self):
         for state in ("missing", "empty", "wrong-object"):
