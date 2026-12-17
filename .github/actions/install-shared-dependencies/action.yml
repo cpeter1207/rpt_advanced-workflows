@@ -13,6 +13,10 @@ inputs:
     description: Install the declared standalone API into an isolated runtime fixture only.
     default: 'false'
 
+  stage-api-runtime:
+    description: Stage the signed standalone API for an installed-image transaction without installing it on the runner.
+    default: 'false'
+
 outputs:
   package-directory:
     value: ${{ steps.dependencies.outputs.package_directory }}
@@ -36,6 +40,7 @@ runs:
       env:
         MANIFEST_PATH: ${{ inputs.manifest }}
         INSTALL_API_FIXTURE: ${{ inputs.api-fixture }}
+        STAGE_API_RUNTIME: ${{ inputs.stage-api-runtime }}
       run: |
         set -euo pipefail
         directory="$GITHUB_WORKSPACE/dependencies/packages"
@@ -168,7 +173,7 @@ runs:
           )
           cp -R "$temporary/management" .
         fi
-        if [[ "${INSTALL_API_FIXTURE:-false}" == true ]]; then
+        if [[ "${INSTALL_API_FIXTURE:-false}" == true || "${STAGE_API_RUNTIME:-false}" == true ]]; then
           api_floor=$(python3 "$GITHUB_ACTION_PATH/api-fixture-floor.py" "$GITHUB_WORKSPACE/$control")
           if [[ -n "$api_floor" ]]; then
             mkdir "$temporary/api-fixture"
@@ -182,9 +187,15 @@ runs:
               test ! -L "$binary"
               test -x "$binary"
             )
-            fixture=$(mktemp -d "$RUNNER_TEMP/rpt-api-fixture.XXXXXX")
-            cp "$temporary/api-fixture"/rpt-advanced-api_*.deb "$fixture/"
-            printf 'api_package=%s\n' "$fixture"/rpt-advanced-api_*.deb >> "$GITHUB_OUTPUT"
+            if [[ "${STAGE_API_RUNTIME:-false}" == true ]]; then
+              mkdir "$directory/api"
+              cp "$temporary/api-fixture"/rpt-advanced-api_*.deb "$directory/api/"
+            fi
+            if [[ "${INSTALL_API_FIXTURE:-false}" == true ]]; then
+              fixture=$(mktemp -d "$RUNNER_TEMP/rpt-api-fixture.XXXXXX")
+              cp "$temporary/api-fixture"/rpt-advanced-api_*.deb "$fixture/"
+              printf 'api_package=%s\n' "$fixture"/rpt-advanced-api_*.deb >> "$GITHUB_OUTPUT"
+            fi
           fi
         fi
         apt-get "${options[@]}" download "${released_usb[@]}" \

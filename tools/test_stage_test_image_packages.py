@@ -106,6 +106,36 @@ esac
             ],
         )
 
+    def test_runtime_staging_includes_only_requested_api(self):
+        dockerfile = Path(__file__).resolve().parents[1] / "containers/test.Dockerfile"
+        clean, rest = dockerfile.read_text().split(" AS clean\n", 1)[1].split(" AS build\n", 1)
+        self.assertNotIn("/tmp/dependencies/api", clean)
+        staging = rest.split(" AS runtime-packages\n", 1)[1].split(" AS installed\n", 1)[0]
+        program = staging.split("target=/tmp/dependencies,ro \\\n", 1)[1].rsplit("\nFROM", 1)[0]
+        program = ("python3() { mkdir test-packages; }\n"
+                   + program.replace("/tmp/dependencies/", "dependencies/")
+                   .replace("/test-packages", "test-packages"))
+        for archives in ((), ("rpt-advanced-api_0.1.0.alpha3-1_amd64.deb",),
+                         ("rpt-advanced-api_0.1.0.alpha3-1_amd64.deb",
+                          "rpt-advanced-api_0.1.0.alpha4-1_amd64.deb")):
+            with self.subTest(archives=archives), tempfile.TemporaryDirectory() as work:
+                root = Path(work)
+                (root / "debian").mkdir()
+                (root / "debian/control").touch()
+                api = root / "dependencies/api"
+                if archives:
+                    api.mkdir(parents=True)
+                    for name in archives:
+                        (api / name).write_text(name)
+                result = subprocess.run(["sh", "-ec", program], cwd=root,
+                                        capture_output=True, text=True, check=False)
+                if len(archives) <= 1:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(sorted(p.name for p in (root / "test-packages").iterdir()),
+                                     list(archives))
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+
     def test_dockerfile_uses_validated_staging(self):
         dockerfile = Path(__file__).resolve().parents[1] / "containers/test.Dockerfile"
         text = dockerfile.read_text()

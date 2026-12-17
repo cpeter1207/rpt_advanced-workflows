@@ -58,6 +58,7 @@ jobs:
       - uses: ./.github/actions/install-shared-dependencies
         with:
           manifest: production/.github/dependencies.json
+          stage-api-runtime: 'true'
       - uses: docker/setup-buildx-action@v4
       - uses: docker/login-action@v4
         with:
@@ -99,7 +100,8 @@ jobs:
           set -euo pipefail
           docker run --rm --label rpt_advanced.test=true -e EXPECTED_ARCH "$CLEAN" sh -c '
             test "$(dpkg --print-architecture)" = "$EXPECTED_ARCH" &&
-            asterisk -V && test -z "$(find /usr/lib -name app_rpt_advanced.so -print -quit)"
+            asterisk -V && test -z "$(find /usr/lib -name app_rpt_advanced.so -print -quit)" &&
+            ! dpkg-query -W rpt-advanced-api >/dev/null 2>&1
           '
           if grep -q '^[[:space:]]*rpt-advanced-management (' production/debian/control; then
             management=(dependencies/packages/management/rpt-advanced-management_*.deb)
@@ -114,25 +116,25 @@ jobs:
                 sha256sum -c --strict -
               '
           fi
-          # The installed stage inherits the clean runtime image. Compare its
-          # installed version and readable bytes with each signed data package.
-          verify_catalog() {
-            local package=$1 catalog=$2 version sha256
+          # Compare installed versions and readable bytes with each signed package.
+          verify_signed_file() {
+            local package=$1 file=$2 directory=$3 arch=$4 version sha256
             grep -q "^[[:space:]]*$package (" production/debian/control || return 0
-            local archives=(dependencies/packages/"${package}"_*_all.deb)
+            local archives=("$directory/${package}_"*_"$arch".deb)
             [[ ${#archives[@]} == 1 && -f "${archives[0]}" ]]
             version=$(dpkg-deb -f "${archives[0]}" Version)
             sha256=$(dpkg-deb --fsys-tarfile "${archives[0]}" |
-              tar -xOf - ".$catalog" | sha256sum | cut -d' ' -f1)
-            printf '%s  %s\n' "$sha256" "$catalog" |
+              tar -xOf - ".$file" | sha256sum | cut -d' ' -f1)
+            printf '%s  %s\n' "$sha256" "$file" |
               docker run --rm -i --label rpt_advanced.test=true --user rpt-advanced \
                 -e "PACKAGE=$package" -e "EXPECTED_VERSION=$version" "$INSTALLED" sh -ec '
                   test "$(dpkg-query -W -f="\${Version}" "$PACKAGE")" = "$EXPECTED_VERSION"
                   sha256sum -c --strict -
                 '
           }
-          verify_catalog rpt-advanced-defaults /usr/share/rpt-advanced/factory-defaults-v1.json
-          verify_catalog rpt-advanced-lang-en-us /usr/share/rpt-advanced/messages/v1/en-US.ftl
+          verify_signed_file rpt-advanced-defaults /usr/share/rpt-advanced/factory-defaults-v1.json dependencies/packages all
+          verify_signed_file rpt-advanced-lang-en-us /usr/share/rpt-advanced/messages/v1/en-US.ftl dependencies/packages all
+          verify_signed_file rpt-advanced-api /usr/bin/rpt-advanced-api dependencies/packages/api "$EXPECTED_ARCH"
           docker run --rm --label rpt_advanced.test=true "$INSTALLED"
           docker push "$CLEAN"
           docker push "$INSTALLED"

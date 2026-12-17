@@ -65,14 +65,16 @@ ldconfig() { :; }
                 ["install", "--reinstall", "--allow-downgrades", "-y", str(archive)],
             )
 
-    def defaults_fixture(self, root, package="rpt-advanced-defaults", path="factory-defaults-v1.json"):
+    def defaults_fixture(self, root, package="rpt-advanced-defaults",
+                         path="/usr/share/rpt-advanced/factory-defaults-v1.json",
+                         architecture="all"):
         source = root / "payload"
         (source / "DEBIAN").mkdir(parents=True)
         (source / "DEBIAN/control").write_text(
-            f"Package: {package}\nVersion: 1.0.0-1\nArchitecture: all\n"
+            f"Package: {package}\nVersion: 1.0.0-1\nArchitecture: {architecture}\n"
             "Maintainer: Fixture <fixture@example.invalid>\nDescription: Test catalog\n"
         )
-        data = source / "usr/share/rpt-advanced" / path
+        data = source / path.lstrip("/")
         data.parent.mkdir(parents=True)
         data.write_bytes(b'{"fixture":true}\n')
         archive = root / "fixture.deb"
@@ -145,16 +147,17 @@ apt-get() {
                         self.assertEqual(selected, [])
 
     def test_installed_image_checks_the_exact_package_payload_as_service_user(self):
-        for package, path in (
-            ("rpt-advanced-defaults", "factory-defaults-v1.json"),
-            ("rpt-advanced-lang-en-us", "messages/v1/en-US.ftl"),
+        for package, path, subdir, arch in (
+            ("rpt-advanced-defaults", "/usr/share/rpt-advanced/factory-defaults-v1.json", "", "all"),
+            ("rpt-advanced-lang-en-us", "/usr/share/rpt-advanced/messages/v1/en-US.ftl", "", "all"),
+            ("rpt-advanced-api", "/usr/bin/rpt-advanced-api", "api", "amd64"),
         ):
             with self.subTest(package=package):
-                self.check_installed_catalog(package, path)
+                self.check_installed_package(package, path, subdir, arch)
 
-    def check_installed_catalog(self, package, path):
+    def check_installed_package(self, package, path, subdir, arch):
         file = ROOT / ".github/workflows/test-images.yml"
-        start = "          # The installed stage inherits the clean runtime image."
+        start = "          verify_signed_file() {"
         end = '          docker run --rm --label rpt_advanced.test=true "$INSTALLED"'
         s = file.read_text()
         check = textwrap.dedent(start + s.split(start, 1)[1].split(end, 1)[0])
@@ -164,7 +167,7 @@ docker() {
        "$*" == *'installed-image sh -ec '* && "$*" == *'sha256sum -c --strict -'* ]]
     printf '%s\n' "$*" > "$RUN_LOG"
     read -r expected name
-    [[ "$name" == "/usr/share/rpt-advanced/$EXPECTED_PATH" ]]
+    [[ "$name" == "$EXPECTED_PATH" ]]
     printf '%s  %s\n' "$expected" "$INSTALLED_CATALOG" | sha256sum -c --strict -
 }
 """
@@ -176,16 +179,16 @@ docker() {
         ):
             with self.subTest(split=split, archive=archive, matching=matching), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
-                deb, data = self.defaults_fixture(root, package, path)
+                deb, data = self.defaults_fixture(root, package, path, arch)
                 (root / "production/debian").mkdir(parents=True)
                 (root / "production/debian/control").write_text(
                     "Package: librptadv-product3\nDepends: libc6,\n"
                     + (f" {package} (>= 1.0.0-1),\n" if split else " libssl3,\n")
                 )
                 if archive:
-                    packages = root / "dependencies/packages"
+                    packages = root / "dependencies/packages" / subdir
                     packages.mkdir(parents=True)
-                    (packages / f"{package}_1.0.0-1_all.deb").write_bytes(deb.read_bytes())
+                    (packages / f"{package}_1.0.0-1_{arch}.deb").write_bytes(deb.read_bytes())
                 installed = root / "installed.json"
                 installed.write_bytes(data.read_bytes() if matching else b'{"changed":true}\n')
                 run = root / "docker.log"
@@ -197,6 +200,7 @@ docker() {
                         INSTALLED="installed-image",
                         INSTALLED_CATALOG=str(installed),
                         EXPECTED_PATH=path,
+                        EXPECTED_ARCH="amd64",
                         RUN_LOG=str(run),
                     ),
                     capture_output=True,
