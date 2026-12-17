@@ -7,6 +7,11 @@ on:
         type: string
         required: false
         default: ''
+      amd64_suite_in_coverage:
+        description: Run the full AMD64 suite only in coverage, retaining optimized checks.
+        type: boolean
+        required: false
+        default: false
 permissions:
   contents: read
 jobs:
@@ -68,7 +73,7 @@ jobs:
         uses: cpeter1207/rpt_advanced-workflows/.github/actions/resource-report@main
         with:
           label: platform-verify-debian13-${{ matrix.arch }}
-          command: make --assume-old=distcheck platform-verify
+          command: make --assume-old=distcheck ${{ inputs.amd64_suite_in_coverage && matrix.arch == 'amd64' && 'platform-release-verify' || 'platform-verify' }}
       # Check the source archive before dpkg generates files below debian/.
       - name: Check the extracted source archive
         if: ${{ matrix.task == 'package' }}

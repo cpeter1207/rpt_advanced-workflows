@@ -262,5 +262,29 @@ stage_loopback_api "$WORK_ROOT/out"
                              "tracked fixture")
 
 
+class FullCoverage(unittest.TestCase):
+    def test_amd64_only_opt_in_keeps_coverage_required(self):
+        text = WORKFLOW.with_name("quality.yml").read_text()
+        self.assertRegex(
+            text,
+            r"(?m)^      amd64_suite_in_coverage:\n"
+            r"        description: [^\n]+\n"
+            r"        type: boolean\n        required: false\n        default: false$",
+        )
+        platforms = text.split("\n  platforms:\n", 1)[1].split("\n  coverage:\n", 1)[0]
+        self.assertIn("arch: [amd64, arm64]", platforms)
+        self.assertIn(
+            "          command: make --assume-old=distcheck "
+            "${{ inputs.amd64_suite_in_coverage && matrix.arch == 'amd64' "
+            "&& 'platform-release-verify' || 'platform-verify' }}",
+            platforms,
+        )
+        coverage, required = text.split("\n  coverage:\n", 1)[1].split("\n  required:\n", 1)
+        self.assertIn("            make coverage\n", coverage)
+        self.assertIn("needs: [independent, platforms, coverage]", required)
+        self.assertIn("COVERAGE: ${{ needs.coverage.result }}", required)
+        self.assertIn('test "$COVERAGE" = success', required)
+
+
 if __name__ == "__main__":
     unittest.main()
