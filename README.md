@@ -104,14 +104,17 @@ native quality images are refreshed. Only then can hosted rpt_advanced checks
 and package builds consume the new boundary. Local candidate packages do not
 satisfy this release/image-refresh prerequisite.
 
-**Publish verified ASL3 test images** resolves a production ref to one commit
-and builds clean ASL3 and installed-package images for Debian 13. It deliberately
-does not repeat the pull-request quality gate. The installed image runs the
-production repository's isolated Asterisk tests against the Debian package; the
-test driver is never part of the package installation files. Debian 13 gets
-`rpt-advanced-test-asl3-debian13` and
-`rpt-advanced-test-installed-debian13` manifests tagged with the tested commit
-and `latest`. Publication waits for every native-platform build and smoke test.
+**Publish verified controller test images** resolves a production ref to one
+commit. New Standalone-only commits build a clean Debian 13 Standalone image and
+an installed-package image. The installed image runs the packaged controller's
+provider check as its service user, without networking or radio hardware. An
+explicit historic source ref that still publishes `app-rpt-advanced` selects
+the original ASL3 clean image and installed Asterisk smoke suite. This choice
+uses the source's package inventory; no new package can switch hosts.
+The workflow does not repeat the pull-request quality gate. Debian 13 images
+are published under `rpt-advanced-test-standalone-debian13` (or the historic
+`rpt-advanced-test-asl3-debian13`) and `rpt-advanced-test-installed-debian13`
+after both native-platform builds and smoke tests pass.
 The workflow also supports `workflow_call` with `code_ref` so release automation
 can reuse it for the exact release revision. No workflow-only push starts it.
 
@@ -146,8 +149,8 @@ workflow repair never depends on the production workflow it repairs.
 
 The **Focused Rust verification** dispatch accepts `check=integration` with an
 exact production commit. After installing that revision's candidate dependencies,
-it runs the existing `make integration` target, including the real Asterisk
-lifecycle fixture, without coverage. The workflow unsets its SDK override for
+it runs the selected revision's existing `make integration` target without
+coverage. New Standalone-only revisions exercise the full surviving routes. The workflow unsets its SDK override for
 that command so the production Makefile must select the source-built SDK itself.
 This targeted check does not replace the complete pull-request gate.
 

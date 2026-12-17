@@ -65,6 +65,8 @@ jobs:
     with:
       code_ref: ${{ inputs.code_ref }}
   packages:
+    outputs:
+      external-sip: ${{ steps.shared-dependencies.outputs.external-sip }}
     needs: validate
     strategy:
       fail-fast: false
@@ -83,23 +85,28 @@ jobs:
           repository: cpeter1207/rpt_advanced
           ref: ${{ inputs.code_ref }}
       - name: Install ABI-matched shared dependencies
+        id: shared-dependencies
         uses: cpeter1207/rpt_advanced-workflows/.github/actions/install-shared-dependencies@main
         with:
           install: 'true'
       - name: Install the native Sofia packages
+        if: steps.shared-dependencies.outputs.external-sip != 'true'
         uses: cpeter1207/rpt_advanced-workflows/.github/actions/package-release-sofia@main
       - name: Build Debian packages
+        env:
+          EXTERNAL_SIP: ${{ steps.shared-dependencies.outputs.external-sip }}
         run: |
           DEB_BUILD_OPTIONS=nocheck dpkg-buildpackage -us -uc -b
           mkdir -p release-packages
-          cp ../*.deb sofia-packages/*.deb release-packages/
+          cp ../*.deb release-packages/
+          if [ "$EXTERNAL_SIP" != true ]; then cp sofia-packages/*.deb release-packages/; fi
       - uses: actions/upload-artifact@v7
         with:
           name: debian13-${{ matrix.arch }}
           path: release-packages/*.deb
           if-no-files-found: error
       - uses: actions/upload-artifact@v7
-        if: matrix.arch == 'amd64'
+        if: matrix.arch == 'amd64' && steps.shared-dependencies.outputs.external-sip != 'true'
         with:
           name: upstream-sofia-source
           path: sofia-packages/*.tar.gz
@@ -120,14 +127,18 @@ jobs:
           path: build
           merge-multiple: true
       - uses: actions/download-artifact@v8
+        if: needs.packages.outputs.external-sip != 'true'
         with:
           name: upstream-sofia-source
           path: third-party
       - name: Package the verified revision
         env:
+          EXTERNAL_SIP: ${{ needs.packages.outputs.external-sip }}
           TAG: ${{ inputs.tag }}
         run: |
-          make dist VERSION="${TAG#v}" DIST_EXTRA_FILES=third-party
+          extra=()
+          if [ "$EXTERNAL_SIP" != true ]; then extra+=(DIST_EXTRA_FILES=third-party); fi
+          make dist VERSION="${TAG#v}" "${extra[@]}"
           cd build
           # GitHub normalizes tildes in asset names; checksum the final names.
           for package in ./*.deb; do

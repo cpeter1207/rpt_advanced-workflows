@@ -4,10 +4,17 @@ import os
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 
-from stage_test_image_packages import PACKAGES, select_packages, stage_packages
+from stage_test_image_packages import (
+    ASTERISK_PACKAGES,
+    PACKAGES,
+    legacy_asterisk,
+    select_packages,
+    stage_packages,
+)
 
 
 class PackageSelectionTests(unittest.TestCase):
@@ -38,6 +45,56 @@ class PackageSelectionTests(unittest.TestCase):
                     sorted(p.name for p in destination.iterdir()),
                     sorted(p.name for p in selected),
                 )
+
+    def test_legacy_requires_exact_retired_packages_but_standalone_rejects_them(self):
+        root = self.fixture()
+        with self.assertRaisesRegex(ValueError, "Expected exactly one app-rpt-advanced"):
+            select_packages(root, asterisk=True)
+        for package in ASTERISK_PACKAGES:
+            (root / f"{package}_1_arm64.deb").touch()
+        with self.assertRaisesRegex(ValueError, "Retired package unexpectedly built"):
+            select_packages(root)
+        selected = select_packages(root, asterisk=True)
+        self.assertEqual(len(selected), len(PACKAGES) + len(ASTERISK_PACKAGES) + 1)
+
+    def test_exact_controller_stanza_selects_build_targets_and_staged_packages(self):
+        workflow = Path(".github/workflows/test-images.yml").read_text()
+        stage = workflow.split("      - id: revision\n", 1)[1].split("\n  build:", 1)[0]
+        program = textwrap.dedent(stage.split("        run: |\n", 1)[1])
+        for stanza, kind, clean, installed in (
+            ("", "standalone", "clean-standalone", "installed-standalone"),
+            ("Depends: app-rpt-advanced\n", "standalone", "clean-standalone", "installed-standalone"),
+            ("\nPackage: app-rpt-advanced\n", "asl3", "clean", "installed"),
+        ):
+            with self.subTest(stanza=stanza), tempfile.TemporaryDirectory() as work:
+                root = Path(work)
+                (root / "debian").mkdir()
+                control = "Package: rpt-advanced\n" + stanza
+                (root / "debian/control").write_text(control)
+                self.assertEqual(legacy_asterisk(control), kind == "asl3")
+                output = root / "output"
+                subprocess.run(
+                    ["bash", "-c", "git() { echo exact-revision; }\n" + program],
+                    cwd=root,
+                    env=dict(os.environ, GITHUB_OUTPUT=str(output)),
+                    check=True,
+                )
+                self.assertEqual(
+                    output.read_text().splitlines(),
+                    [
+                        "sha=exact-revision",
+                        f"clean-kind={kind}",
+                        f"clean-target={clean}",
+                        f"installed-target={installed}",
+                    ],
+                )
+
+    def test_new_runtime_only_checks_installed_standalone_entry_point(self):
+        dockerfile = Path("containers/test.Dockerfile").read_text()
+        stage = dockerfile.split(" AS installed-standalone\n", 1)[1]
+        self.assertNotIn("asterisk", stage)
+        self.assertIn("USER rpt-advanced", stage)
+        self.assertIn('CMD ["/usr/bin/rpt-advanced", "--check-providers"]', stage)
 
     def test_missing_runtime_rejected(self):
         root = self.fixture()
@@ -168,7 +225,7 @@ esac
         dockerfile = Path(__file__).resolve().parents[1] / "containers/test.Dockerfile"
         text = dockerfile.read_text()
         self.assertIn(
-            "python3 /tmp/stage_test_image_packages.py / /test-packages", text
+            "python3 /tmp/stage_test_image_packages.py / /test-packages debian/control", text
         )
         self.assertIn(
             "COPY --from=runtime-packages /test-packages/ /tmp/packages/", text

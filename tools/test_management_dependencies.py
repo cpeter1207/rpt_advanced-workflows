@@ -173,7 +173,7 @@ class ManagementDependencies(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse((self.output / "api").exists())
-        result = self.download(control=API_CONTROL, api_runtime=True)
+        result = self.download(control=API_CONTROL.split("\n\n")[0], api_runtime=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         official = next(self.repo.glob(f"{API}_*.deb"))
         package = self.output / "api" / official.name
@@ -201,7 +201,7 @@ class ManagementDependencies(unittest.TestCase):
                 self.assertNotEqual(self.download(control=API_CONTROL, api_fixture=True).returncode, 0)
         self.fixture(API, API_FLOOR)
         first, second = API_CONTROL.split("\n\n")
-        for control in (first, first + "\n\n" + second.replace("alpha3", "alpha2"),
+        for control in (second, first + "\n\n" + second.replace("alpha3", "alpha2"),
                         API_CONTROL.replace("(>= ", "(<< "),
                         API_CONTROL.replace(f"{API} (>= {API_FLOOR})", f"{API} (>= {API_FLOOR}) | libc6")):
             with self.subTest(control=control):

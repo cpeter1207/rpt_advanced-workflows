@@ -8,14 +8,14 @@ import tempfile
 import textwrap
 from pathlib import Path
 
-from stage_test_image_packages import PACKAGES
+from stage_test_image_packages import ASTERISK_PACKAGES, PACKAGES
 
 
 def main():
     """Verify release uploads and installed-image package staging."""
     installed_image = Path("containers/test.Dockerfile").read_text()
-    assert "app-rpt-advanced" in PACKAGES, (
-        "installed image must stage the Asterisk adapter package"
+    assert "app-rpt-advanced" not in PACKAGES and "app-rpt-advanced" in ASTERISK_PACKAGES, (
+        "only the exact dual-host historic source can stage the Asterisk adapter"
     )
     assert "librptadv-control-standalone-adapter1" in PACKAGES, (
         "installed image must stage the standalone control adapter dependency"
