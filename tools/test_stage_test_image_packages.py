@@ -2,6 +2,7 @@
 
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -135,6 +136,33 @@ esac
                                      list(archives))
                 else:
                     self.assertNotEqual(result.returncode, 0)
+
+    def test_working_store_gets_its_api_fixture_if_imported(self):
+        dockerfile = Path(__file__).resolve().parents[1] / "containers/test.Dockerfile"
+        installed = dockerfile.read_text().split(" AS installed\n", 1)[1]
+        marker = "target=/fixture-tests,ro"
+        _, has_stage, command = installed.partition(marker)
+        program = command.split("\n# Load the packaged module", 1)[0] if has_stage else ":"
+        program = program.replace("/fixture-tests/", "fixture-tests/")
+        for needs_api, present in ((False, False), (False, True), (True, True), (True, False)):
+            with self.subTest(needs_api=needs_api, present=present), tempfile.TemporaryDirectory() as work:
+                root = Path(work)
+                (root / "tests").mkdir()
+                (root / "fixture-tests").mkdir()
+                (root / "tests/asterisk_working_store.py").write_text(
+                    "from api_fixture import installed_api\n" if needs_api else ""
+                )
+                if present:
+                    (root / "fixture-tests/api_fixture.py").write_text("installed_api = object()\n")
+                result = subprocess.run(["sh", "-ec", program], cwd=root,
+                                        capture_output=True, text=True, check=False)
+                self.assertEqual(result.returncode == 0, not needs_api or present, result.stderr)
+                self.assertEqual((root / "tests/api_fixture.py").exists(), needs_api and present)
+                if result.returncode == 0:
+                    subprocess.run(
+                        [sys.executable, "-B", "-c", "import asterisk_working_store"],
+                        cwd=root / "tests", check=True,
+                    )
 
     def test_dockerfile_uses_validated_staging(self):
         dockerfile = Path(__file__).resolve().parents[1] / "containers/test.Dockerfile"
