@@ -28,6 +28,12 @@ ENGLISH = f" {LANG} (>= 1.0.0-1), {LANG} (<< 2~),\n"
 PRODUCT = "librptadv-product3"
 CLI = "rpt-advanced-cli"
 JITTER = "librptadv-jitter-adapter1"
+API = "rpt-advanced-api"
+API_FLOOR = "0.1.0~alpha3-1"
+API_CONTROL = (
+    f"Package: rpt-advanced\nDepends: libc6,\n {API} (>= {API_FLOOR}), adduser\n\n"
+    f"Package: app-rpt-advanced\nDepends: libc6, {API} (>= {API_FLOOR})\n"
+)
 FLOOR = "0.1.0~alpha29-1"
 FIRST = "0.1.0~alpha1-1"
 SPLIT = "Package: rpt-advanced\nDepends: libc6,\n rpt-advanced-management (>= 0.1.0~alpha1-1),\n"
@@ -108,7 +114,7 @@ class ManagementDependencies(unittest.TestCase):
                 check=True,
             )
 
-    def download(self, layout=".", control=SPLIT, missing="", *, jitter=True):
+    def download(self, layout=".", control=SPLIT, missing="", *, jitter=True, api_fixture=False):
         source = self.root / layout
         (source / ".github").mkdir(parents=True, exist_ok=True)
         (source / "debian").mkdir(exist_ok=True)
@@ -128,11 +134,100 @@ class ManagementDependencies(unittest.TestCase):
                 MANIFEST_PATH=f"{layout}/.github/dependencies.json",
                 directory=str(self.output),
                 UNPUBLISHED=missing,
+                INSTALL_API_FIXTURE=str(api_fixture).lower(),
+                GITHUB_ACTION_PATH=str(ROOT / ".github/actions/install-shared-dependencies"),
+                RUNNER_TEMP=str(self.root),
+                GITHUB_OUTPUT=str(self.root / "github-output"),
             ),
             capture_output=True,
             text=True,
             check=False,
         )
+
+    def test_api_only_installed_runtime_lanes_stage_one_signed_native_archive(self):
+        self.paths[API] = "usr/bin/rpt-advanced-api"
+        self.fixture(API, API_FLOOR)
+        self.assertEqual(self.download(control=API_CONTROL).returncode, 0)
+        self.assertEqual(self.download(control="Package: rpt-advanced\nDepends: libc6\n",
+                                       api_fixture=True).returncode, 0)
+        self.assertFalse((self.root / "log").exists())
+        result = self.download(control=API_CONTROL, api_fixture=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.root / "log").read_text().splitlines(), [API])
+        output = (self.root / "github-output").read_text().removeprefix("api_package=").strip()
+        package = Path(output)
+        self.assertEqual(package.parent.parent, self.root)
+        self.assertTrue(package.parent.name.startswith("rpt-api-fixture."))
+        self.assertEqual(package.read_bytes(), next(self.repo.glob(f"{API}_*.deb")).read_bytes())
+        self.assertFalse(any(self.output.rglob(f"{API}_*.deb")))
+
+    def test_api_fixture_rejects_ambiguous_control_and_bad_native_packages(self):
+        self.paths[API] = "usr/bin/rpt-advanced-api"
+        other_arch = "arm64" if self.arch == "amd64" else "amd64"
+        for version, options in (
+            ("0.1.0~alpha2-1", {}),
+            (API_FLOOR, {"arch": other_arch}),
+            (API_FLOOR, {"omit": True}),
+        ):
+            with self.subTest(version=version, options=options):
+                self.fixture(API, version, **options)
+                self.assertNotEqual(self.download(control=API_CONTROL, api_fixture=True).returncode, 0)
+        self.fixture(API, API_FLOOR)
+        first, second = API_CONTROL.split("\n\n")
+        for control in (first, first + "\n\n" + second.replace("alpha3", "alpha2"),
+                        API_CONTROL.replace("(>= ", "(<< "),
+                        API_CONTROL.replace(f"{API} (>= {API_FLOOR})", f"{API} (>= {API_FLOOR}) | libc6")):
+            with self.subTest(control=control):
+                self.assertNotEqual(self.download(control=control, api_fixture=True).returncode, 0)
+        self.assertFalse((self.root / "github-output").exists())
+
+    def test_fixture_install_uses_production_account_and_no_removals(self):
+        install = ACTION.split("    - name: Install signed controller fixture API\n", 1)[1]
+        program = textwrap.dedent(install.split("      run: |\n", 1)[1])
+        mocks = r"""
+getent() {
+  test "$*" = "passwd rpt-advanced" && test "$EXISTING_ACCOUNT" = true
+}
+adduser() {
+  printf 'adduser %s\n' "$*" >> "$GITHUB_WORKSPACE/install-log"
+}
+apt-get() {
+  printf 'apt-get %s\n' "$*" >> "$GITHUB_WORKSPACE/install-log"
+  touch "$GITHUB_WORKSPACE/api-executable"
+  chmod +x "$GITHUB_WORKSPACE/api-executable"
+}
+"""
+        for existing in (False, True):
+            with self.subTest(existing=existing):
+                fixture_dir = self.root / "rpt-api-fixture"
+                fixture_dir.mkdir()
+                fixture = fixture_dir / "rpt-advanced-api.deb"
+                fixture.touch()
+                log = self.root / "install-log"
+                log.write_text("")
+                result = subprocess.run(
+                    ["bash", "-c", mocks + program.replace(
+                        "/usr/bin/rpt-advanced-api", '"$GITHUB_WORKSPACE/api-executable"')],
+                    env=dict(os.environ, API_PACKAGE=str(fixture),
+                             GITHUB_WORKSPACE=str(self.root), EXISTING_ACCOUNT=str(existing).lower()),
+                    text=True, capture_output=True, check=False,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                lines = log.read_text().splitlines()
+                if not existing:
+                    self.assertEqual(lines.pop(0), "adduser --system --group --home /var/lib/rpt-advanced "
+                                     "--no-create-home --shell /usr/sbin/nologin rpt-advanced")
+                self.assertEqual(lines, [f"apt-get install --no-remove --no-install-recommends -y {fixture}"])
+                self.assertFalse(fixture_dir.exists())
+
+    def test_only_verify_and_coverage_opt_into_api_fixture(self):
+        quality = (ROOT / ".github/workflows/quality.yml").read_text()
+        self.assertEqual(quality.count("          api-fixture:"), 2)
+        self.assertIn("api-fixture: ${{ matrix.task == 'verify' }}", quality)
+        self.assertIn("api-fixture: 'true'", quality.split("  coverage:", 1)[1])
+        others = (ROOT / ".github/workflows").glob("*.yml")
+        self.assertFalse(any("api-fixture:" in other.read_text() for other in others
+                             if other.name != "quality.yml"))
 
     def provider(self, name, version=FIRST):
         runtime = f"librptadv{name}1"
