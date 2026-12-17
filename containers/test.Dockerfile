@@ -73,6 +73,11 @@ COPY --from=build \
     /source/tests/echolink_fixture.py \
     /source/tests/managed_direct_echo.py \
     ./tests/
+# The separate API's helper is needed by the newer paired Asterisk smoke tests.
+RUN --mount=from=build,source=/source/tests,target=/fixture-tests,ro \
+    if grep -q '^from api_fixture import ' tests/asterisk_working_store.py; then \
+      install -m 0644 /fixture-tests/api_fixture.py tests/api_fixture.py; \
+    fi
 # Load the packaged module in place so its relative RUNPATH resolves correctly.
 RUN module="$(dpkg-query -L app-rpt-advanced | grep '/asterisk/modules/app_rpt_advanced[.]so$')" && \
     test -f "$module" && \
