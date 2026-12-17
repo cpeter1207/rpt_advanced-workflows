@@ -1,11 +1,20 @@
 """Focused verification and its containers preserve execution boundaries."""
 
+import importlib.util
+import json
 import os
 import subprocess
+import runpy
+import stat
+import sys
 import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+from contextlib import contextmanager, redirect_stdout
+from io import StringIO
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
 WORKFLOW = Path(__file__).resolve().parents[1] / ".github/workflows/focused-tests.yml"
 LAUNCHER = Path(__file__).resolve().with_name("run-in-quality-container.sh")
@@ -151,7 +160,12 @@ class LoopbackApiCoverage(unittest.TestCase):
         for name in ("turn", "echo", "sa818"):
             runner = (tools / f"run-{name}-quality-container.sh").read_text()
             self.assertEqual(runner.count("stage_loopback_api "), 1)
-            self.assertEqual(runner.count("/fixture/api-entrypoint"), 1)
+            if name == "turn":
+                self.assertIn("/fixture/api-entrypoint /usr/bin/python3", runner)
+                self.assertIn("--entrypoint /fixture/api-entrypoint", runner)
+                self.assertIn("create_loopback_systemd_container", runner)
+            else:
+                self.assertEqual(runner.count("/fixture/api-entrypoint"), 1)
         turn = (tools / "run-turn-quality-container.sh").read_text()
         self.assertIn('else\n\tset -- --entrypoint /usr/bin/python3', turn)
 
@@ -273,17 +287,192 @@ class FullCoverage(unittest.TestCase):
         )
         platforms = text.split("\n  platforms:\n", 1)[1].split("\n  coverage:\n", 1)[0]
         self.assertIn("arch: [amd64, arm64]", platforms)
-        self.assertIn(
-            "          command: make --assume-old=distcheck "
+        step = platforms.split("      - name: Build, test, and stage installation", 1)[1]
+        step = step.split("      # Check the source archive", 1)[0]
+        command = " ".join(step.split("          command: >-\n", 1)[1].split())
+        selector = (
             "${{ inputs.amd64_suite_in_coverage && matrix.arch == 'amd64' "
-            "&& 'platform-release-verify' || 'platform-verify' }}",
-            platforms,
+            "&& 'platform-release-verify' || 'platform-verify' }}"
         )
+        self.assertEqual(command.count(selector), 1)
+        for arch, optimized, target in (
+            ("amd64", True, "platform-release-verify"),
+            ("amd64", False, "platform-verify"),
+            ("arm64", True, "platform-verify"),
+            ("arm64", False, "platform-verify"),
+        ):
+            with self.subTest(arch=arch, optimized=optimized):
+                result = subprocess.run(
+                    [
+                        "sh", "-ec",
+                        "make() { printf '%s\\n' \"$*\"; }; " + command.replace(selector, target),
+                    ],
+                    env=os.environ | {"RPTADV_USE_MANAGED_PHONE_FIXTURES": "false"},
+                    text=True, capture_output=True, check=True,
+                )
+                self.assertEqual(result.stdout.splitlines(), [f"--assume-old=distcheck {target}"])
         coverage, required = text.split("\n  coverage:\n", 1)[1].split("\n  required:\n", 1)
         self.assertIn("            make coverage\n", coverage)
         self.assertIn("needs: [independent, platforms, coverage]", required)
         self.assertIn("COVERAGE: ${{ needs.coverage.result }}", required)
         self.assertIn('test "$COVERAGE" = success', required)
+
+
+class SignedTurnRunner(unittest.TestCase):
+    """Mock only; success here does not prove hosted systemd or the signed worker."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.path = WORKFLOW.parents[2] / "tools/run-turn-with-signed-systemd.py"
+        spec = importlib.util.spec_from_file_location("signed_turn", cls.path)
+        cls.driver = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.driver)
+
+    def test_requires_real_pid1_root_and_only_loopback(self):
+        for comm, interfaces, uid, expected in (
+            ("bash", ["lo"], 0, "actual systemd PID 1"),
+            ("systemd", ["lo", "eth0"], 0, "loopback-only guest"),
+            ("systemd", ["lo"], 1000, "loopback-only guest"),
+            ("systemd", ["lo"], 0, None),
+        ):
+            with (
+                self.subTest(comm=comm, interfaces=interfaces, uid=uid),
+                patch.object(Path, "read_text", return_value=comm + "\n"),
+                patch.object(os, "listdir", return_value=interfaces),
+                patch.object(os, "geteuid", return_value=uid),
+            ):
+                if expected:
+                    with self.assertRaisesRegex(RuntimeError, expected):
+                        self.driver.require_systemd()
+                else:
+                    self.driver.require_systemd()
+        with (
+            patch.object(Path, "read_text", return_value="bash"),
+            self.assertRaisesRegex(RuntimeError, "actual systemd PID 1"),
+        ):
+            runpy.run_path(str(self.path), run_name="__main__")
+
+    def test_dispatches_existing_relay_and_exact_product_once(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            fixture = root / "fixture.py"
+            calls = root / "calls"
+            fixture.write_text(
+                "def inside(*args):\n"
+                f"    with open({str(calls)!r}, 'a') as log:\n"
+                "        log.write(' '.join(args) + '\\n')\n"
+            )
+            argv = [str(fixture), "coturn", "relay", "reviewer", "standalone", "native"]
+            with (
+                patch.object(self.driver, "require_systemd"),
+                patch.dict(os.environ, {"RPTADV_TURN_COVERAGE_DIRECTORY": directory}),
+                patch.object(subprocess, "run") as run,
+                patch.object(self.driver, "product") as product,
+                redirect_stdout(StringIO()) as output,
+            ):
+                self.driver.main(argv)
+                run.assert_called_once()
+                command = run.call_args.args[0]
+                self.assertEqual(command, [sys.executable, "-B", str(self.path), "--product", *argv])
+                self.assertEqual(run.call_args.kwargs["timeout"], 90)
+                self.assertTrue(run.call_args.kwargs["check"])
+                self.assertEqual(
+                    run.call_args.kwargs["env"]["LLVM_PROFILE_FILE"],
+                    str(root / "product/product-turn-%p-%m.profraw"),
+                )
+                self.assertIn("PRODUCT_REAL_SIGNED_WEBRTC_COTURN_PASS", output.getvalue())
+                self.driver.main(["--product", *argv])
+                product.assert_called_once()
+                self.assertEqual(product.call_args.args[1:], ("coturn", "reviewer", "standalone", "native"))
+            self.assertEqual(calls.read_text().splitlines(), ["coturn relay"])
+
+    def test_signed_socket_identity_and_ephemeral_credential_lifetime(self):
+        for outcome, expected in (
+            ("valid", None),
+            ("regular-file", "owner or permissions"),
+            ("wrong-mode", "owner or permissions"),
+            ("wrong-owner", "owner or permissions"),
+            ("missing-listener", "not owned by systemd PID 1"),
+            ("wrong-pid", "not owned by systemd PID 1"),
+            ("review-failure", "review did not pass"),
+        ):
+            with self.subTest(outcome=outcome), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                generated = root / "generated"
+                generated.mkdir()
+                (generated / "tls.credentials").write_text("12345:fixture\nsynthetic-test-only\n")
+                (generated / "ca.der").write_bytes(b"synthetic-ca")
+                load = root / "credentials"
+                dropin = root / "dropin"
+                listener = MagicMock(spec=Path)
+                listener.__str__.return_value = "/run/worker.sock"
+                listener.stat.return_value = SimpleNamespace(
+                    st_mode=(stat.S_IFREG if outcome == "regular-file" else stat.S_IFSOCK)
+                    | (0o666 if outcome == "wrong-mode" else 0o600),
+                    st_uid=2 if outcome == "wrong-owner" else 1,
+                )
+                pid = 2 if outcome == "wrong-pid" else 1
+                listing = f'u_str LISTEN 0 4096 {listener} 1 * 0 users:(("systemd",pid={pid},fd=2))\n'
+                if outcome == "missing-listener":
+                    listing = ""
+                visits = []
+
+                @contextmanager
+                def coturn(*args, **kwargs):
+                    self.assertEqual(args, ("coturn",))
+                    self.assertEqual(kwargs, {"tcp_peer": False})
+                    visits.append("relay-open")
+                    try:
+                        yield generated
+                    finally:
+                        visits.append("relay-closed")
+
+                def review(turnserver, reviewer, standalone, native):
+                    self.assertEqual((turnserver, reviewer, standalone, native),
+                                     ("coturn", "reviewer", "standalone", "native"))
+                    with fixture.serve_coturn(turnserver, tcp_peer=False):
+                        visits.append("review")
+                        self.assertEqual(stat.S_IMODE(load.stat().st_mode), 0o700)
+                        files = sorted(load.iterdir())
+                        self.assertEqual([file.name for file in files], [
+                            "rpt-advanced.tls.turn-fixture-ca", "rpt-advanced.turn.fixture"
+                        ])
+                        self.assertTrue(all(stat.S_IMODE(file.stat().st_mode) == 0o400 for file in files))
+                        self.assertEqual(files[0].read_bytes(), b"synthetic-ca")
+                        self.assertEqual(json.loads(files[1].read_text()), {
+                            "expires_unix": 12345, "password": "synthetic-test-only",
+                            "server": "127.0.0.1:5349", "tls_issuer": "turn-fixture-ca",
+                            "tls_name": "localhost", "transport": "tls", "username": "12345:fixture",
+                        })
+                        self.assertCountEqual(
+                            (dropin / "50-ci-turn-fixture.conf").read_text().splitlines(),
+                            ["[Service]", *(f"LoadCredential={file.name}:{file}" for file in files)],
+                        )
+                        if outcome == "review-failure":
+                            raise RuntimeError("review did not pass")
+
+                fixture = SimpleNamespace(serve_coturn=coturn, product_inside=review)
+                with (
+                    patch.object(self.driver, "LOAD", load),
+                    patch.object(self.driver, "Path", return_value=dropin),
+                    patch.object(self.driver, "SOCKET_PATH", listener),
+                    patch.object(self.driver.pwd, "getpwnam", return_value=SimpleNamespace(pw_uid=1)),
+                    patch.object(subprocess, "check_output", return_value=listing),
+                    patch.object(subprocess, "run") as commands,
+                ):
+                    if expected:
+                        with self.assertRaisesRegex(RuntimeError, expected):
+                            self.driver.product(fixture, "coturn", "reviewer", "standalone", "native")
+                    else:
+                        self.driver.product(fixture, "coturn", "reviewer", "standalone", "native")
+                    self.assertEqual(
+                        [call.args[0] for call in commands.call_args_list],
+                        [["systemctl", "daemon-reload"], ["systemctl", "start", self.driver.SOCKET],
+                         ["systemctl", "stop", self.driver.SOCKET]],
+                    )
+                self.assertEqual(visits[0], "relay-open")
+                self.assertEqual(visits[-1], "relay-closed")
+                self.assertEqual("review" in visits, outcome in {"valid", "review-failure"})
 
 
 if __name__ == "__main__":

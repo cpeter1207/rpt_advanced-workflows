@@ -22,9 +22,9 @@ prepare_loopback_container()
 	trap 'exit 130' INT
 	trap 'exit 143' TERM
 
-	stale=$(docker container ls --all --quiet --filter 'label=rpt_advanced.test=true' \
-		--filter 'label=org.rptadvanced.test.project=rpt_advanced' --filter "label=$scope" \
-		--filter 'status=exited' --filter 'status=dead')
+	candidates=$(docker container ls --all --format '{{.ID}} {{.State}}' --filter 'label=rpt_advanced.test=true' \
+		--filter 'label=org.rptadvanced.test.project=rpt_advanced' --filter "label=$scope")
+	stale=$(printf '%s\n' "$candidates" | awk '$2 == "exited" || $2 == "dead" { print $1 }')
 	if [ -n "$stale" ]; then
 		while IFS= read -r previous; do
 			[ -n "$previous" ] || continue
@@ -83,4 +83,35 @@ stage_loopback_api()
 	install -Dm644 "$sysusers" "$1/fixture/rpt-advanced-api.sysusers"
 	install -Dm644 tests/api_fixture.py "$1$(pwd -P)/tests/api_fixture.py"
 	sha256sum "$binary"
+}
+
+# Both real-systemd fixtures use the same native Debian closure and station account.
+stage_loopback_systemd()
+{
+	input_root=$1
+	systemd_packages=$2
+	(cd "$systemd_packages" && sha256sum --strict -c SHA256SUMS)
+	install -d "$input_root/fixture/debian"
+	cp "$systemd_packages/"*.deb "$input_root/fixture/debian/"
+	install -Dm755 "$(dirname "$0")/loopback-systemd-boot.sh" "$input_root/fixture/boot"
+	cat >"$input_root/fixture/managed-fixture.service" <<'UNIT'
+[Unit]
+Description=Managed isolated controller integration fixtures
+SuccessAction=poweroff-force
+FailureAction=poweroff-force
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /fixture/run
+TimeoutStartSec=250
+StandardOutput=journal+console
+StandardError=journal+console
+UNIT
+}
+
+create_loopback_systemd_container()
+{
+	# No host mounts, no host PID/cgroup namespace, and no interface other than lo.
+	# Only the disposable sibling needs privileges for packaged systemd hardening.
+	create_loopback_container --privileged --cgroupns private --tmpfs /run --tmpfs /run/lock \
+		--stop-signal SIGRTMIN+3 --entrypoint /bin/sh "$image" /fixture/boot
 }
