@@ -114,7 +114,10 @@ class ManagementDependencies(unittest.TestCase):
                 check=True,
             )
 
-    def download(self, layout=".", control=SPLIT, missing="", *, jitter=True, api_fixture=False):
+    def download(
+        self, layout=".", control=SPLIT, missing="", *, jitter=True,
+        api_fixture=False, api_runtime=False,
+    ):
         source = self.root / layout
         (source / ".github").mkdir(parents=True, exist_ok=True)
         (source / "debian").mkdir(exist_ok=True)
@@ -135,6 +138,7 @@ class ManagementDependencies(unittest.TestCase):
                 directory=str(self.output),
                 UNPUBLISHED=missing,
                 INSTALL_API_FIXTURE=str(api_fixture).lower(),
+                STAGE_API_RUNTIME=str(api_runtime).lower(),
                 GITHUB_ACTION_PATH=str(ROOT / ".github/actions/install-shared-dependencies"),
                 RUNNER_TEMP=str(self.root),
                 GITHUB_OUTPUT=str(self.root / "github-output"),
@@ -160,6 +164,29 @@ class ManagementDependencies(unittest.TestCase):
         self.assertTrue(package.parent.name.startswith("rpt-api-fixture."))
         self.assertEqual(package.read_bytes(), next(self.repo.glob(f"{API}_*.deb")).read_bytes())
         self.assertFalse(any(self.output.rglob(f"{API}_*.deb")))
+
+    def test_test_image_stages_signed_api_without_host_install(self):
+        self.paths[API] = "usr/bin/rpt-advanced-api"
+        self.fixture(API, API_FLOOR)
+        result = self.download(
+            control="Package: rpt-advanced\nDepends: libc6\n", api_runtime=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.output / "api").exists())
+        result = self.download(control=API_CONTROL, api_runtime=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        official = next(self.repo.glob(f"{API}_*.deb"))
+        package = self.output / "api" / official.name
+        self.assertTrue(package.is_file(), "missing signed API in image build context")
+        self.assertEqual(package.read_bytes(), official.read_bytes())
+        self.assertFalse((self.root / "github-output").exists())
+        self.assertFalse(any(self.output.glob(f"{API}_*.deb")))
+
+    def test_test_image_rejects_api_older_than_controller_requires(self):
+        self.paths[API] = "usr/bin/rpt-advanced-api"
+        self.fixture(API, "0.1.0~alpha2-1")
+        self.assertNotEqual(self.download(control=API_CONTROL, api_runtime=True).returncode, 0)
+        self.assertFalse((self.output / "api").exists())
 
     def test_api_fixture_rejects_ambiguous_control_and_bad_native_packages(self):
         self.paths[API] = "usr/bin/rpt-advanced-api"

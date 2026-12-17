@@ -40,12 +40,16 @@ RUN DEB_BUILD_OPTIONS=nocheck dpkg-buildpackage -us -uc -b && \
 
 FROM build AS runtime-packages
 COPY tools/stage_test_image_packages.py /tmp/stage_test_image_packages.py
-# Use the source-built Product, jitter and CLI. Only the helper package comes
-# from the signed management set in this installation transaction.
+# Keep the source-built Product, jitter and CLI. The helper and API service
+# come from signed packages only when required by the tested controller.
 RUN --mount=from=dependencies,target=/tmp/dependencies,ro \
     python3 /tmp/stage_test_image_packages.py / /test-packages && \
     if grep -q '^[[:space:]]*rpt-advanced-management (' debian/control; then \
       set -- /tmp/dependencies/management/rpt-advanced-management_*.deb; \
+      test "$#" -eq 1 && cp "$1" /test-packages/; \
+    fi && \
+    if [ -d /tmp/dependencies/api ]; then \
+      set -- /tmp/dependencies/api/rpt-advanced-api_*.deb; \
       test "$#" -eq 1 && cp "$1" /test-packages/; \
     fi
 
