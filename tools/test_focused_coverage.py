@@ -144,5 +144,124 @@ class ContainerSocket(unittest.TestCase):
                 self.assertEqual(args[-2:], ["quality:test", "true"])
 
 
+class LoopbackApiCoverage(unittest.TestCase):
+    def test_runner_wiring_keeps_the_exact_reviewers_networkless(self):
+        tools = WORKFLOW.parents[2] / "tools"
+        common = (tools / "loopback-quality-container.sh").read_text()
+        self.assertIn("--pull never --network none", common)
+        for name in ("turn", "echo", "sa818"):
+            runner = (tools / f"run-{name}-quality-container.sh").read_text()
+            self.assertEqual(runner.count("stage_loopback_api "), 1)
+            self.assertEqual(runner.count("/fixture/api-entrypoint"), 1)
+        turn = (tools / "run-turn-quality-container.sh").read_text()
+        self.assertIn('else\n\tset -- --entrypoint /usr/bin/python3', turn)
+
+    def test_entrypoint_provisions_only_staged_split_and_fails_closed_on_linkage(self):
+        tools = WORKFLOW.parents[2] / "tools"
+        entrypoint = (tools / "loopback-api-entrypoint.sh").read_text()
+        for variant in ("legacy", "valid", "missing-library", "wrong-provider", "wrong-rule"):
+            with self.subTest(variant=variant), tempfile.TemporaryDirectory() as work:
+                root = Path(work)
+                staged = root / "rpt-advanced-api.sysusers"
+                if variant != "legacy":
+                    rule = 'u rpt-advanced-api - "RPT Advanced controller API" /nonexistent /usr/sbin/nologin'
+                    staged.write_text((rule if variant != "wrong-rule" else "g unapproved -") + "\n")
+                provider = "/fixture/sdk/usr/lib/x86_64-linux-gnu/librptadvcontrollerapi.so.1"
+                if variant == "wrong-provider":
+                    provider = "/usr/lib/librptadvcontrollerapi.so.1"
+                elif variant == "missing-library":
+                    provider = "not found"
+                mocks = r"""
+getent() { test "$1" = group; }
+useradd() { printf '%s\n' "$*" >> "$MOCK_ROOT/accounts"; }
+ldd() { printf 'librptadvcontrollerapi.so.1 => %s (0x0)\n' "$MOCK_PROVIDER"; }
+"""
+                program = entrypoint.replace("set -eu", "set -eu\n" + mocks, 1).replace(
+                    "/fixture/rpt-advanced-api.sysusers", str(staged))
+                result = subprocess.run(
+                    ["sh", "-c", program, "entrypoint", "printf", "%s", "existing-reviewer"],
+                    env=dict(os.environ, MOCK_ROOT=str(root), MOCK_PROVIDER=provider),
+                    text=True, capture_output=True, check=False,
+                )
+                valid = variant in ("legacy", "valid")
+                self.assertEqual(result.returncode == 0, valid, result.stderr)
+                self.assertEqual("existing-reviewer" in result.stdout, valid)
+                accounts = root / "accounts"
+                if variant in ("legacy", "wrong-rule"):
+                    self.assertFalse(accounts.exists())
+                else:
+                    self.assertEqual([line.split()[-1] for line in accounts.read_text().splitlines()],
+                                     ["rpt-advanced", "rpt-advanced-api"])
+
+    def test_split_stages_verified_binary_rule_and_readable_python_helper(self):
+        tools = WORKFLOW.parents[2] / "tools"
+        helper = tools / "loopback-quality-container.sh"
+        runner = tools / "run-echo-quality-container.sh"
+        program = r"""
+set -eu
+. "$STAGING_HELPER"
+test() {
+  case "${2-}" in
+    /usr/bin/rpt-advanced-api) set -- "$1" "$WORK_ROOT/real-api";;
+  esac
+  command test "$@"
+}
+dpkg() {
+  case "$1" in
+    --verify) return "${VERIFY_STATUS:-0}" ;;
+    --print-architecture) printf 'amd64\n';;
+    *) command dpkg "$@";;
+  esac
+}
+dpkg-query() {
+  case "$2" in
+    '-f=${db:Status-Abbrev}') printf 'ii ';;
+    '-f=${Version}') printf '0.1.0~alpha3-1';;
+    '-f=${Architecture}') printf 'amd64';;
+    /*) printf 'rpt-advanced-api: %s' "$2";;
+    *) exit 97;;
+  esac
+}
+install() {
+  case "$2" in
+    /usr/bin/rpt-advanced-api) set -- "$1" "$WORK_ROOT/real-api" "$3";;
+    /usr/lib/sysusers.d/rpt-advanced-api.conf) set -- "$1" "$WORK_ROOT/real-rule" "$3";;
+  esac
+  command install "$@"
+}
+sha256sum() { command sha256sum "$WORK_ROOT/real-api"; }
+stage_loopback_api "$WORK_ROOT/out"
+"""
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            (root / "debian").mkdir()
+            (root / "tests").mkdir()
+            (root / "tests/api_fixture.py").write_text("tracked fixture")
+            binary = root / "real-api"
+            binary.write_bytes(b"signed fixture")
+            binary.chmod(0o755)
+            (root / "real-rule").write_text("shipped rule")
+            control = root / "debian/control"
+            env = dict(os.environ, WORK_ROOT=work, STAGING_HELPER=str(helper))
+            def run(extra=None):
+                return subprocess.run(["bash", "-c", program, str(runner)], cwd=root,
+                                      env=env | (extra or {}), text=True,
+                                      capture_output=True, check=False)
+
+            control.write_text("Package: rpt-advanced\nDepends: libc6\n")
+            self.assertEqual(run().returncode, 0)
+            self.assertFalse((root / "out/usr/bin/rpt-advanced-api").exists())
+            floor = "Depends: rpt-advanced-api (>= 0.1.0~alpha3-1)\n"
+            control.write_text(f"Package: rpt-advanced\n{floor}\nPackage: app-rpt-advanced\n{floor}")
+            self.assertNotEqual(run({"VERIFY_STATUS": "1"}).returncode, 0)
+            self.assertFalse((root / "out/usr/bin/rpt-advanced-api").exists())
+            result = run()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((root / "out/usr/bin/rpt-advanced-api").read_bytes(), binary.read_bytes())
+            self.assertEqual((root / "out/fixture/rpt-advanced-api.sysusers").read_text(), "shipped rule")
+            self.assertEqual((root / "out" / work.lstrip("/") / "tests/api_fixture.py").read_text(),
+                             "tracked fixture")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -527,7 +527,7 @@ dpkg-deb() { printf '%s\\n' "$TEST_USB_VERSION"; }
             ROOT / ".github/actions/install-shared-dependencies/action.yml"
         ).read_text()
         scripts = re.findall(r"(?m)^      run: \|\n((?:        .*\n|\n)+)", source)
-        self.assertEqual(len(scripts), 3)
+        self.assertEqual(len(scripts), 4)
         for script in scripts:
             subprocess.run(
                 ["shellcheck", "--shell=bash", "-"],

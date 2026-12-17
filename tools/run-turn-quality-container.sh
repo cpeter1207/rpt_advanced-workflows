@@ -33,11 +33,12 @@ if [ -n "$reviewer" ]; then
 		dpkg-deb -x "$package" "$sdk"
 	done
 	stage_loopback_defaults "$sdk" "$work/input"
+	stage_loopback_api "$work/input"
 	set -- "$@" /fixture/product-reviewer "$workspace/build/rpt-advanced" \
 		"$workspace/tests/managed_station_fixture/run_reviews.py"
 	set -- --env "RPT_ADVANCED_LIBDIR=$workspace/build" \
 		--env "CC=cc -I/fixture/sdk/usr/include -I/fixture/sdk/usr/include/$multiarch" \
-		--entrypoint /usr/bin/python3 "$image" "$@"
+		--entrypoint /fixture/api-entrypoint "$image" /usr/bin/python3 "$@"
 	runtime_lib="$workspace/build:/fixture/sdk/usr/lib/$multiarch:$runtime_lib"
 else
 	set -- --entrypoint /usr/bin/python3 "$image" "$@"

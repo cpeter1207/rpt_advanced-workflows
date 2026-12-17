@@ -59,3 +59,28 @@ stage_loopback_defaults()
 		install -Dm644 "$1/$catalog" "$2/$catalog"
 	done
 }
+
+# Reuse the installed signed API, not the parent's image or account database.
+stage_loopback_api()
+{
+	install -Dm755 "$(dirname "$0")/loopback-api-entrypoint.sh" "$1/fixture/api-entrypoint"
+	[ -f debian/control ] || return 0
+	floor=$(python3 "$(dirname "$0")/../.github/actions/install-shared-dependencies/api-fixture-floor.py" debian/control)
+	[ -n "$floor" ] || return 0
+	binary=/usr/bin/rpt-advanced-api
+	sysusers=/usr/lib/sysusers.d/rpt-advanced-api.conf
+	test "$(dpkg-query -W -f='${db:Status-Abbrev}' rpt-advanced-api)" = 'ii '
+	dpkg --compare-versions "$(dpkg-query -W -f='${Version}' rpt-advanced-api)" ge "$floor"
+	test "$(dpkg-query -W -f='${Architecture}' rpt-advanced-api)" = "$(dpkg --print-architecture)"
+	test "$(dpkg-query -S "$binary")" = "rpt-advanced-api: $binary"
+	test "$(dpkg-query -S "$sysusers")" = "rpt-advanced-api: $sysusers"
+	verified=$(dpkg --verify rpt-advanced-api)
+	test -z "$verified"
+	test -f "$binary"
+	test ! -L "$binary"
+	test -x "$binary"
+	install -Dm755 "$binary" "$1$binary"
+	install -Dm644 "$sysusers" "$1/fixture/rpt-advanced-api.sysusers"
+	install -Dm644 tests/api_fixture.py "$1$(pwd -P)/tests/api_fixture.py"
+	sha256sum "$binary"
+}

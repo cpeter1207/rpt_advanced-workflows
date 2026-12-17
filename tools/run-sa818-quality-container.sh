@@ -32,6 +32,7 @@ for package in dependencies/packages/*.deb; do
 	dpkg-deb -x "$package" "$sdk"
 done
 stage_loopback_defaults "$sdk" "$input"
+stage_loopback_api "$input"
 multiarch=$(dpkg-architecture -qDEB_HOST_MULTIARCH)
 libdir="/fixture/sdk/usr/lib/$multiarch"
 
@@ -72,7 +73,7 @@ create_loopback_container \
 		ln -s ../../ttyUSB127 /dev/serial/by-id/rptadv-test-sa818
 		ln -s ../../ttyUSB127 /dev/serial/by-path/rptadv-test-sa818
 		export RPTADV_TEST_SERIAL_DEVICE=/dev/serial/by-id/rptadv-test-sa818
-		exec /usr/bin/python3 -B \"\$1\" \"\$2\" --reviewer-binary /fixture/reviewer --isolated-sa818
+		exec /fixture/api-entrypoint /usr/bin/python3 -B \"\$1\" \"\$2\" --reviewer-binary /fixture/reviewer --isolated-sa818
 	" fixture "$workspace/tests/managed_station_fixture/run_reviews.py" "$workspace/build/rpt-advanced"
 
 sha256sum "$reviewer" build/rpt-advanced build/librptadv_product.so.3

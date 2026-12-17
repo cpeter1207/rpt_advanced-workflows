@@ -38,6 +38,7 @@ for package in dependencies/packages/*.deb; do
 	dpkg-deb -x "$package" "$sdk"
 done
 stage_loopback_defaults "$sdk" "$work/input"
+stage_loopback_api "$input"
 multiarch=$(dpkg-architecture -qDEB_HOST_MULTIARCH)
 libdir="/fixture/sdk/usr/lib/$multiarch"
 provider="$libdir/librptadv_echolink.so.1"
@@ -49,7 +50,7 @@ create_loopback_container \
 	--env "RPT_ADVANCED_LIBDIR=$workspace/build" \
 	--env "LD_LIBRARY_PATH=$workspace/build:$libdir" \
 	--env "CC=cc -I/fixture/sdk/usr/include -I/fixture/sdk/usr/include/$multiarch" \
-	--entrypoint /usr/bin/python3 "$image" \
+	--entrypoint /fixture/api-entrypoint "$image" /usr/bin/python3 \
 	-B "$workspace/tests/managed_station_fixture/run_reviews.py" "$workspace/build/rpt-advanced" \
 	--reviewer-binary /fixture/reviewer --isolated-echo
 

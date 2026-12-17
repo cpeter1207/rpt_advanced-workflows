@@ -51,6 +51,7 @@ jobs:
         uses: cpeter1207/rpt_advanced-workflows/.github/actions/install-shared-dependencies@main
         with:
           install: 'true'
+          api-fixture: ${{ matrix.task == 'verify' }}
       - name: Install the native Sofia packages
         uses: cpeter1207/rpt_advanced-workflows/.github/actions/package-release-sofia@main
       - name: Verify target architecture
@@ -90,6 +91,7 @@ jobs:
         uses: cpeter1207/rpt_advanced-workflows/.github/actions/install-shared-dependencies@main
         with:
           install: 'true'
+          api-fixture: 'true'
       - name: Provision pinned private Sofia for CI only
         uses: cpeter1207/rpt_advanced-workflows/.github/actions/provision-private-sofia@main
       - name: Install the Docker client for isolated coverage fixtures

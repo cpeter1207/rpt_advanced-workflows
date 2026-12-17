@@ -9,6 +9,10 @@ inputs:
     description: Install the selected packages into a Debian 13 validation job.
     default: 'false'
 
+  api-fixture:
+    description: Install the declared standalone API into an isolated runtime fixture only.
+    default: 'false'
+
 outputs:
   package-directory:
     value: ${{ steps.dependencies.outputs.package_directory }}
@@ -27,9 +31,11 @@ runs:
           "${privilege[@]}" env DEBIAN_FRONTEND=noninteractive apt-get install -y ca-certificates curl gh jq gnupg
         fi
     - name: Download signed radio product packages
+      id: signed
       shell: bash
       env:
         MANIFEST_PATH: ${{ inputs.manifest }}
+        INSTALL_API_FIXTURE: ${{ inputs.api-fixture }}
       run: |
         set -euo pipefail
         directory="$GITHUB_WORKSPACE/dependencies/packages"
@@ -162,6 +168,25 @@ runs:
           )
           cp -R "$temporary/management" .
         fi
+        if [[ "${INSTALL_API_FIXTURE:-false}" == true ]]; then
+          api_floor=$(python3 "$GITHUB_ACTION_PATH/api-fixture-floor.py" "$GITHUB_WORKSPACE/$control")
+          if [[ -n "$api_floor" ]]; then
+            mkdir "$temporary/api-fixture"
+            (
+              cd "$temporary/api-fixture"
+              signed_download rpt-advanced-api
+              verify_native rpt-advanced-api ge "$api_floor" usr/bin/rpt-advanced-api
+              dpkg-deb -x rpt-advanced-api_*.deb extracted
+              binary=extracted/usr/bin/rpt-advanced-api
+              test -f "$binary"
+              test ! -L "$binary"
+              test -x "$binary"
+            )
+            fixture=$(mktemp -d "$RUNNER_TEMP/rpt-api-fixture.XXXXXX")
+            cp "$temporary/api-fixture"/rpt-advanced-api_*.deb "$fixture/"
+            printf 'api_package=%s\n' "$fixture"/rpt-advanced-api_*.deb >> "$GITHUB_OUTPUT"
+          fi
+        fi
         apt-get "${options[@]}" download "${released_usb[@]}" \
           librptadvremote1 librptadv-hamlib-adapter1 \
           librptadv-rnnoise-adapter1 librptadv-rnnoise-adapter-dev librnnoise0
@@ -246,3 +271,22 @@ runs:
           ldconfig
         fi
         printf 'package_directory=%s\n' "$directory" >> "$GITHUB_OUTPUT"
+    - name: Install signed controller fixture API
+      if: steps.signed.outputs.api_package != ''
+      shell: bash
+      env:
+        API_PACKAGE: ${{ steps.signed.outputs.api_package }}
+      run: |
+        set -euo pipefail
+        trap 'rm -rf -- "$(dirname -- "$API_PACKAGE")"' EXIT
+        # Match debian/rpt-advanced.postinst without installing the station
+        # package or running its udev hooks in this disposable job.
+        if ! getent passwd rpt-advanced >/dev/null; then
+          if ! command -v adduser >/dev/null; then
+            DEBIAN_FRONTEND=noninteractive apt-get install --no-remove --no-install-recommends -y adduser
+          fi
+          adduser --system --group --home /var/lib/rpt-advanced \
+            --no-create-home --shell /usr/sbin/nologin rpt-advanced
+        fi
+        DEBIAN_FRONTEND=noninteractive apt-get install --no-remove --no-install-recommends -y "$API_PACKAGE"
+        test -x /usr/bin/rpt-advanced-api
