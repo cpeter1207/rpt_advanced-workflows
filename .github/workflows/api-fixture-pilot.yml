@@ -1,0 +1,127 @@
+name: Signed API fixture pilot
+on:
+  push:
+    branches: [dot/api-fixture-pilot]
+permissions:
+  contents: read
+jobs:
+  fixture:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+            sha256: 8e232ff12827b8ad7ed1ff70f9ca83c2b3fd4769535759033a63c65634291705
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            sha256: f095151b25c6da85d311a9a6dce0added64717c62e6ec696e920661af9c22058
+    runs-on: ${{ matrix.runner }}
+    container: ghcr.io/cpeter1207/rpt-advanced-quality-debian13:latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: cpeter1207/rpt_advanced
+          ref: c4534e922579e5325a087a3e5f6bf442c19ff27f
+          path: production
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: cpeter1207/rpt_advanced-workflows
+          ref: b1cd9f92317f91beb3348fd0ea581f30cdd85b91
+          path: workflow-tools
+          persist-credentials: false
+      - name: Check exact source trees
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config --global --add safe.directory "$GITHUB_WORKSPACE/production"
+          git config --global --add safe.directory "$GITHUB_WORKSPACE/workflow-tools"
+          test "$(git -C production rev-parse 'HEAD^{tree}')" = d88421000cc073f90586c597c422f247a8667809
+          test "$(git -C workflow-tools rev-parse 'HEAD^{tree}')" = 0990e46a9842c632a8b9c6302d4dc0717cc746e1
+      - uses: cpeter1207/rpt_advanced-workflows/.github/actions/install-shared-dependencies@b1cd9f92317f91beb3348fd0ea581f30cdd85b91
+        with:
+          manifest: production/.github/dependencies.json
+          install: 'true'
+          api-fixture: 'true'
+      - name: Verify installed package against official signed bytes
+        shell: bash
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+          EXPECTED_SHA: ${{ matrix.sha256 }}
+        run: |
+          set -euo pipefail
+          version='0.1.0~alpha3-1'
+          test "$(dpkg --print-architecture)" = "$EXPECTED_ARCH"
+          test "$(dpkg-query -W -f='${db:Status-Status} ${Version} ${Architecture}' rpt-advanced-api)" = "installed $version $EXPECTED_ARCH"
+          test "$(dpkg-query -W -f='${db:Status-Status}' rpt-advanced 2>/dev/null || true)" != installed
+          test -z "$(dpkg --verify rpt-advanced-api)"
+          test "$(id -u rpt-advanced)" -gt 0
+          test "$(id -u rpt-advanced-api)" -gt 0
+          test "$(id -u rpt-advanced)" != "$(id -u rpt-advanced-api)"
+          test "$(cat /proc/1/comm)" != systemd
+          test ! -e /etc/systemd/system/multi-user.target.wants/rpt-advanced-api.service
+          test ! -e /etc/rpt_advanced/external-api
+          if grep -lEx "rpt-advanced-ap(i)?" /proc/[0-9]*/comm 2>/dev/null; then exit 1; fi
+
+          temporary=$(mktemp -d)
+          trap 'rm -rf "$temporary"' EXIT
+          chmod 0755 "$temporary"
+          cd "$temporary"
+          archive=https://cpeter1207.github.io/USBRadioPlus
+          curl -fsSL --retry 3 "$archive/usbradioplus-archive-keyring.gpg" -o archive.gpg
+          fingerprint=$(gpg --batch --show-keys --with-colons archive.gpg |
+            awk -F: '$1=="pub"{key=1;next} $1=="fpr"&&key{print $10;key=0}')
+          test "$fingerprint" = A0D5A79E0F5C45E9E63679950951502BAC795E55
+          mkdir lists
+          printf 'deb [signed-by=%s] %s trixie main\n' "$temporary/archive.gpg" "$archive" > sources.list
+          opts=(-o "Dir::Etc::sourcelist=$temporary/sources.list" -o Dir::Etc::sourceparts=- -o "Dir::State::lists=$temporary/lists"
+            -o Acquire::https::No-Cache=true -o APT::Get::AllowUnauthenticated=false)
+          apt-get "${opts[@]}" update
+          apt-get "${opts[@]}" download "rpt-advanced-api=$version"
+          set -- rpt-advanced-api_*.deb
+          test "$#" = 1
+          printf '%s  %s\n' "$EXPECTED_SHA" "$1" | sha256sum -c -
+          test "$(dpkg-deb -f "$1" Package)" = rpt-advanced-api
+          test "$(dpkg-deb -f "$1" Architecture)" = "$EXPECTED_ARCH"
+          test "$(dpkg-deb -f "$1" Version)" = "$version"
+          dpkg-deb -x "$1" extracted
+          for path in usr/bin/rpt-advanced-api usr/lib/sysusers.d/rpt-advanced-api.conf usr/lib/systemd/system/rpt-advanced-api.service; do
+            cmp "extracted/$path" "/$path"
+          done
+          sha256sum /usr/bin/rpt-advanced-api
+      - name: Exercise actual sibling staging and startup checks
+        shell: bash
+        env:
+          RPTADV_COVERAGE_JOB_CONTAINER: ${{ job.container.id }}
+        run: |
+          set -euo pipefail
+          apt-get install -y --no-install-recommends docker-cli
+          cd production
+          bash -c '
+            set -euo pipefail
+            . "$(dirname "$0")/loopback-quality-container.sh"
+            prepare_loopback_container api-fixture-pilot
+            input=$work/input
+            sdk=$input/fixture/sdk
+            mkdir -p "$sdk"
+            for deb in "$GITHUB_WORKSPACE"/dependencies/packages/*.deb; do
+              dpkg-deb -x "$deb" "$sdk"
+            done
+            stage_loopback_api "$input"
+            multiarch=$(dpkg-architecture -qDEB_HOST_MULTIARCH)
+            hash=$(sha256sum /usr/bin/rpt-advanced-api | cut -d" " -f1)
+            create_loopback_container --env "LD_LIBRARY_PATH=/fixture/sdk/usr/lib/$multiarch" \
+              --env "EXPECTED_ELF_SHA=$hash" --entrypoint /fixture/api-entrypoint "$image" \
+              /bin/sh -ec '"'"'
+                test "$(ls /sys/class/net)" = lo
+                test "$(id -u rpt-advanced)" -gt 0
+                test "$(id -u rpt-advanced-api)" -gt 0
+                test "$(id -u rpt-advanced)" != "$(id -u rpt-advanced-api)"
+                test "$(dpkg-query -W -f="\${db:Status-Status}" rpt-advanced 2>/dev/null || true)" != installed
+                printf "%s  /usr/bin/rpt-advanced-api\n" "$EXPECTED_ELF_SHA" | sha256sum -c -
+              '"'"'
+            test "$(docker container inspect --format "{{.Image}} {{.HostConfig.NetworkMode}}" "$container")" = "$image none"
+            docker container cp "$input/." "$container:/"
+            docker container start --attach "$container"
+          ' "$GITHUB_WORKSPACE/workflow-tools/tools/pilot.sh"
