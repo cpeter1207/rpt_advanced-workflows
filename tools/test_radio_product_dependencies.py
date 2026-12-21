@@ -76,6 +76,9 @@ ldconfig() { :; }
         )
         data = source / path.lstrip("/")
         data.parent.mkdir(parents=True)
+        if package == "librptadvmedia1":
+            payload = data.with_name(data.name + ".0.1.0~alpha2")
+            data.symlink_to(payload.name)
         data.write_bytes(b'{"fixture":true}\n')
         archive = root / "fixture.deb"
         subprocess.run(
@@ -151,11 +154,18 @@ apt-get() {
             ("rpt-advanced-defaults", "/usr/share/rpt-advanced/factory-defaults-v1.json", "", "all"),
             ("rpt-advanced-lang-en-us", "/usr/share/rpt-advanced/messages/v1/en-US.ftl", "", "all"),
             ("rpt-advanced-api", "/usr/bin/rpt-advanced-api", "api", "amd64"),
+            ("librptadvmedia1", "/usr/lib/x86_64-linux-gnu/librptadvmedia.so.1", "", "amd64"),
+            *((f"rpt-advanced-{worker}-gateway", f"/usr/libexec/rpt-advanced-{worker}-gateway",
+               "gateways", "amd64") for worker in ("asl", "echolink", "phone", "webrtc")),
         ):
             with self.subTest(package=package):
                 self.check_installed_package(package, path, subdir, arch)
 
-    def check_installed_package(self, package, path, subdir, arch):
+    def test_installed_image_checks_inline_gateway_dependency(self):
+        package = "rpt-advanced-asl-gateway"
+        self.check_installed_package(package, f"/usr/libexec/{package}", "gateways", "amd64", inline=True)
+
+    def check_installed_package(self, package, path, subdir, arch, *, inline=False):
         file = ROOT / ".github/workflows/test-images.yml"
         start = "          verify_signed_file() {"
         end = '          if [[ "$CLEAN_KIND" == standalone ]]; then'
@@ -163,7 +173,8 @@ apt-get() {
         check = textwrap.dedent(start + s.split(start, 1)[1].split(end, 1)[0])
         docker = r"""
 docker() {
-    [[ "$*" == *'--user rpt-advanced '* && "$*" == *'EXPECTED_VERSION=1.0.0-1 '* &&
+    [[ "$*" == *'--network none '* && "$*" == *'--user rpt-advanced '* &&
+       "$*" == *"PACKAGE=$EXPECTED_PACKAGE "* && "$*" == *'EXPECTED_VERSION=1.0.0-1 '* &&
        "$*" == *'installed-image sh -ec '* && "$*" == *'sha256sum -c --strict -'* ]]
     printf '%s\n' "$*" > "$RUN_LOG"
     read -r expected name
@@ -181,9 +192,11 @@ docker() {
                 root = Path(directory)
                 deb, data = self.defaults_fixture(root, package, path, arch)
                 (root / "production/debian").mkdir(parents=True)
+                host = "rpt-advanced" if subdir else "librptadv-product3"
+                separator = ", " if inline else ",\n "
+                dependency = f"{package} (>= 1.0.0-1)" if split else "libssl3"
                 (root / "production/debian/control").write_text(
-                    "Package: librptadv-product3\nDepends: libc6,\n"
-                    + (f" {package} (>= 1.0.0-1),\n" if split else " libssl3,\n")
+                    f"Package: {host}\nDepends: libc6{separator}{dependency}\n"
                 )
                 if archive:
                     packages = root / "dependencies/packages" / subdir
@@ -200,6 +213,7 @@ docker() {
                         INSTALLED="installed-image",
                         INSTALLED_CATALOG=str(installed),
                         EXPECTED_PATH=path,
+                        EXPECTED_PACKAGE=package,
                         EXPECTED_ARCH="amd64",
                         RUN_LOG=str(run),
                     ),

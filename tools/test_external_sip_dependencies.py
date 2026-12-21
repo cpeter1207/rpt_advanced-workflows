@@ -124,6 +124,43 @@ class ExternalSipTests(unittest.TestCase):
         release = (ROOT / ".github/workflows/release.yml").read_text()
         self.assertIn("if: needs.packages.outputs.external-sip != 'true'", release)
 
+    def test_image_uses_signed_sofia_or_builds_the_legacy_pair(self):
+        image = (ROOT / "containers/test.Dockerfile").read_text()
+        stage = image.split(" AS sofia\n", 1)[1].split("\n\nFROM ", 1)[0]
+        command = stage.split("\nRUN ", 1)[1].removeprefix(
+            "--mount=from=dependencies,target=/tmp/dependencies,ro \\\n"
+        )
+        runtime = f"{SOFIA}_1.13.19-0_amd64.deb"
+        sdk = f"{SDK}_{VERSION}_amd64.deb"
+        development = "libsofia-sip-ua-dev_1.13.19-0_amd64.deb"
+        local_pair = {runtime: "local", development: "local"}
+        # Use the same filename to catch replacement of the authenticated bytes.
+        program = (
+            f'python3() {{ mkdir "$2" && echo local > "$2/{runtime}" && '
+            f'echo local > "$2/{development}"; }}\n'
+            + command.replace("apt-get ", ": ").replace("/tmp/dependencies/", "dependencies/")
+            .replace("/sofia-packages", "sofia-packages")
+        )
+        for inputs, expected in (
+            ((), local_pair),
+            ((sdk, runtime), {runtime: "signed"}),
+            ((sdk,), None),
+            ((runtime,), None),
+            ((sdk, runtime, f"{SOFIA}_1.13.20-0_amd64.deb"), None),
+        ):
+            with self.subTest(inputs=inputs), tempfile.TemporaryDirectory() as work:
+                root = Path(work)
+                deps = root / "dependencies"
+                deps.mkdir()
+                for name in inputs:
+                    (deps / name).write_text("signed")
+                result = subprocess.run(["sh", "-ec", program], cwd=root,
+                                        capture_output=True, text=True, check=False)
+                self.assertEqual(result.returncode == 0, expected is not None, result.stderr)
+                if expected:
+                    output = root / "sofia-packages"
+                    self.assertEqual({p.name: p.read_text().strip() for p in output.glob("*.deb")},
+                                     expected)
 
     def test_release_package_assets_follow_the_two_profiles(self):
         release = (ROOT / ".github/workflows/release.yml").read_text()

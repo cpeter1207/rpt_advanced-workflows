@@ -2,9 +2,18 @@
 ARG DEBIAN_VERSION=13
 FROM ghcr.io/cpeter1207/rpt-advanced-quality-debian${DEBIAN_VERSION}:latest AS sofia
 COPY tools/package_release_sofia.py tools/provision_private_sofia.py /tmp/
-RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-      debhelper dh-autoreconf libglib2.0-dev libssl-dev && \
-    DEB_BUILD_OPTIONS='nocheck parallel=2' python3 /tmp/package_release_sofia.py /sofia-packages
+# External SIP uses the authenticated Sofia runtime. Only older controllers
+# build against Sofia directly and need the pinned local runtime and SDK.
+RUN --mount=from=dependencies,target=/tmp/dependencies,ro \
+    set -- /tmp/dependencies/libsofia-sip-ua0_*.deb /tmp/dependencies/librptadv-sip-adapter-dev_*.deb && \
+    if [ -f "$1" ] || [ -f "$2" ]; then \
+      test "$#" -eq 2 && test -f "$1" && test -f "$2" && \
+        mkdir /sofia-packages && cp "$1" /sofia-packages/; \
+    else \
+      apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        debhelper dh-autoreconf libglib2.0-dev libssl-dev && \
+      DEB_BUILD_OPTIONS='nocheck parallel=2' python3 /tmp/package_release_sofia.py /sofia-packages; \
+    fi
 
 FROM debian:${DEBIAN_VERSION} AS clean-standalone
 ARG DEBIAN_VERSION
@@ -55,8 +64,8 @@ RUN DEB_BUILD_OPTIONS=nocheck dpkg-buildpackage -us -uc -b && \
 
 FROM build AS runtime-packages
 COPY tools/stage_test_image_packages.py /tmp/stage_test_image_packages.py
-# Keep the source-built Product, jitter and CLI. The helper and API service
-# come from signed packages only when required by the tested controller.
+# Preserve source-built adapters, Product and CLI. Add the signed services
+# only to the installed image's package transaction.
 RUN --mount=from=dependencies,target=/tmp/dependencies,ro \
     python3 /tmp/stage_test_image_packages.py / /test-packages debian/control && \
     if grep -q '^[[:space:]]*rpt-advanced-management (' debian/control; then \
@@ -66,6 +75,12 @@ RUN --mount=from=dependencies,target=/tmp/dependencies,ro \
     if [ -d /tmp/dependencies/api ]; then \
       set -- /tmp/dependencies/api/rpt-advanced-api_*.deb; \
       test "$#" -eq 1 && cp "$1" /test-packages/; \
+    fi && \
+    if [ -d /tmp/dependencies/gateways ] && ! grep -Fxq 'Package: app-rpt-advanced' debian/control; then \
+      for kind in asl echolink phone webrtc; do \
+        set -- /tmp/dependencies/gateways/rpt-advanced-"$kind"-gateway_*.deb; \
+        test "$#" -eq 1 && cp "$1" /test-packages/ || exit 1; \
+      done; \
     fi
 
 FROM clean AS installed

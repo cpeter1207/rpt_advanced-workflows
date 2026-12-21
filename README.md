@@ -115,6 +115,16 @@ The workflow does not repeat the pull-request quality gate. Debian 13 images
 are published under `rpt-advanced-test-standalone-debian13` (or the historic
 `rpt-advanced-test-asl3-debian13`) and `rpt-advanced-test-installed-debian13`
 after both native-platform builds and smoke tests pass.
+
+When Standalone declares gateway dependencies, the installed image requires
+all four signed workers. The dependency step checks each native package's
+version, executable and systemd units. Only the installed image adds the
+workers alongside the source-built controller and its adapters. Clean images
+and runner installations omit them. External SIP keeps the signed Sofia
+runtime. The installed check compares the service user's view of the gateway
+binaries, required language pack and media library with the signed packages.
+For the media library it hashes the regular file behind the SONAME link.
+No worker starts during these checks.
 The workflow also supports `workflow_call` with `code_ref` so release automation
 can reuse it for the exact release revision. No workflow-only push starts it.
 

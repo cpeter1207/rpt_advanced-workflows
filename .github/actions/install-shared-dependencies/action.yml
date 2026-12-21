@@ -14,7 +14,7 @@ inputs:
     default: 'false'
 
   stage-api-runtime:
-    description: Stage the signed standalone API for an installed-image transaction without installing it on the runner.
+    description: Stage the signed API and declared gateways for the installed image without installing them on the runner.
     default: 'false'
 
 outputs:
@@ -176,9 +176,39 @@ runs:
             printf 'external_sip=true\n' >> "$GITHUB_OUTPUT"
           fi
         fi
+        # The installed image needs the worker packages with the newly built
+        # controller. Keep them out of the clean image and host SDK transaction.
+        if [[ "${STAGE_API_RUNTIME:-false}" == true ]]; then
+          test ! -e "$directory/gateways"
+          floors=$(python3 "$GITHUB_ACTION_PATH/api-fixture-floor.py" "$GITHUB_WORKSPACE/$control" --gateways)
+          if [[ -n "$floors" ]]; then
+            mkdir "$temporary/gateways"
+            (
+              cd "$temporary/gateways"
+              mapfile -t workers < <(cut -d' ' -f1 <<< "$floors")
+              signed_download "${workers[@]}"
+              while read -r worker floor; do
+                verify_native "$worker" ge "$floor" "usr/libexec/$worker"
+                root="$temporary/$worker"
+                dpkg-deb -x "${worker}_"*.deb "$root"
+                test -x "$root/usr/libexec/$worker"
+                test ! -L "$root/usr/libexec/$worker"
+                units=("$worker")
+                if [[ $worker == rpt-advanced-asl-gateway ]]; then
+                  units+=(rpt-advanced-asl-dial rpt-advanced-asl-register)
+                fi
+                for unit in "${units[@]}"; do
+                  test -f "$root/usr/lib/systemd/system/$unit.socket"
+                  test -f "$root/usr/lib/systemd/system/$unit@.service"
+                done
+              done <<< "$floors"
+            )
+            mv "$temporary/gateways" "$directory/"
+          fi
+        fi
         # Real systemd phone fixtures consume only these authenticated APT
         # archives; do not install or activate the worker in the job container.
-        if [[ -f "$GITHUB_WORKSPACE/$control" ]] &&
+        if [[ "${STAGE_API_RUNTIME:-false}" != true && -f "$GITHUB_WORKSPACE/$control" ]] &&
           grep -q '^[[:space:]]*rpt-advanced-phone-gateway (' "$GITHUB_WORKSPACE/$control"; then
           phone_floor=$(sed -n 's/^[[:space:]]*rpt-advanced-phone-gateway (>= \([^)]*\)).*/\1/p' "$GITHUB_WORKSPACE/$control")
           dpkg --compare-versions "$phone_floor" ge 0.1.0~alpha1-1
@@ -201,7 +231,7 @@ runs:
         fi
         # The existing Product TURN review uses the real released worker.
         # Consume the authenticated archive only; never start it in the job container.
-        if [[ -f "$GITHUB_WORKSPACE/$control" ]] &&
+        if [[ "${STAGE_API_RUNTIME:-false}" != true && -f "$GITHUB_WORKSPACE/$control" ]] &&
           grep -q '^[[:space:]]*rpt-advanced-webrtc-gateway (' "$GITHUB_WORKSPACE/$control"; then
           webrtc_floor=$(sed -n 's/^[[:space:]]*rpt-advanced-webrtc-gateway (>= \([^)]*\)).*/\1/p' "$GITHUB_WORKSPACE/$control")
           dpkg --compare-versions "$webrtc_floor" ge 0.1.0~alpha1-1
