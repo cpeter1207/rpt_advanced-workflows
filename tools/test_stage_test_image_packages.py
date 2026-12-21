@@ -194,6 +194,59 @@ esac
                 else:
                     self.assertNotEqual(result.returncode, 0)
 
+    def test_gateways_join_only_the_installed_standalone_transaction(self):
+        root = Path(__file__).resolve().parents[1]
+        image = (root / "containers/test.Dockerfile").read_text()
+        preparation, staging = image.split(" AS runtime-packages\n", 1)
+        self.assertNotIn("/tmp/dependencies/gateways", preparation)
+        stage = staging.split("target=/tmp/dependencies,ro \\\n", 1)[1].split("\n\nFROM ", 1)[0]
+        program = (stage.replace("python3 /tmp/stage_test_image_packages.py / ", 'python3 "$STAGE" . ')
+                   .replace("/tmp/dependencies/", "dependencies/")
+                   .replace("/test-packages", "test-packages"))
+        env = dict(os.environ, STAGE=str(root / "tools/stage_test_image_packages.py"))
+        workers = {f"rpt-advanced-{kind}-gateway" for kind in ("asl", "echolink", "phone", "webrtc")}
+        for profile in ("standalone", "legacy", "missing", "duplicate"):
+            with self.subTest(profile=profile):
+                work = self.fixture()
+                control = ("Package: rpt-advanced\nDepends: libc6,\n"
+                           " rpt-advanced-management (>= 1),\n rpt-advanced-api (>= 1)\n")
+                if profile == "legacy":
+                    control += "\nPackage: app-rpt-advanced\n"
+                    for name in ASTERISK_PACKAGES:
+                        (work / f"{name}_1_arm64.deb").touch()
+                else:
+                    clauses = [f"{name} (>= 1)" for name in sorted(workers)]
+                    control = control.rstrip() + ",\n " + ",\n ".join(clauses) + "\n"
+                (work / "debian").mkdir()
+                (work / "debian/control").write_text(control)
+                expected = {p.name for p in work.glob("*.deb")}
+                for service in ("management", "api"):
+                    directory = work / "dependencies" / service
+                    directory.mkdir(parents=True)
+                    package = directory / f"rpt-advanced-{service}_1_arm64.deb"
+                    package.touch()
+                    expected.add(package.name)
+                gateways = work / "dependencies/gateways"
+                gateways.mkdir()
+                for name in workers:
+                    package = gateways / f"{name}_1_arm64.deb"
+                    package.write_text("signed")
+                    if profile != "legacy":
+                        expected.add(package.name)
+                if profile == "missing":
+                    (gateways / "rpt-advanced-phone-gateway_1_arm64.deb").unlink()
+                if profile == "duplicate":
+                    (gateways / "rpt-advanced-phone-gateway_2_arm64.deb").touch()
+                result = subprocess.run(["sh", "-ec", program], cwd=work, env=env,
+                                        capture_output=True, text=True, check=False)
+                ok = profile in ("standalone", "legacy")
+                self.assertEqual(result.returncode == 0, ok, result.stderr)
+                if ok:
+                    output = work / "test-packages"
+                    self.assertEqual({p.name for p in output.iterdir()}, expected)
+                    for package in output.glob("*-gateway_*.deb"):
+                        self.assertEqual(package.read_text(), "signed")
+
     def test_working_store_gets_its_api_fixture_if_imported(self):
         dockerfile = Path(__file__).resolve().parents[1] / "containers/test.Dockerfile"
         installed = dockerfile.read_text().split(" AS installed\n", 1)[1]

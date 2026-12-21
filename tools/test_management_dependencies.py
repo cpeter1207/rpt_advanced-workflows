@@ -59,6 +59,22 @@ apt-get() {
 """
 
 
+GATEWAYS = {
+    "rpt-advanced-asl-gateway": "0.1.0~alpha5-1",
+    "rpt-advanced-echolink-gateway": "0.1.0~alpha2-1",
+    "rpt-advanced-phone-gateway": "0.1.0~alpha2-1",
+    "rpt-advanced-webrtc-gateway": "0.1.0~alpha4-1",
+}
+
+
+def gateway_units(name):
+    sockets = [name]
+    if name == "rpt-advanced-asl-gateway":
+        sockets += ["rpt-advanced-asl-dial", "rpt-advanced-asl-register"]
+    return [f"usr/lib/systemd/system/{unit}{suffix}"
+            for unit in sockets for suffix in (".socket", "@.service")]
+
+
 class ManagementDependencies(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -85,7 +101,7 @@ class ManagementDependencies(unittest.TestCase):
         self.paths[LANG] = "usr/share/rpt-advanced/messages/v1/en-US.ftl"
         self.fixture(LANG, "1.0.0-1", arch="all", multi="foreign")
 
-    def fixture(self, name, version, *, arch=None, multi=None, omit=False, duplicate=False):
+    def fixture(self, name, version, *, arch=None, multi=None, omit=False, duplicate=False, extra=()):
         arch = arch or self.arch
         if not duplicate:
             for old in self.repo.glob(name + "_*.deb"):
@@ -97,9 +113,9 @@ class ManagementDependencies(unittest.TestCase):
                 f"Package: {name}\nVersion: {version}\nArchitecture: {arch}\nMaintainer: Test <test@example.invalid>\nDescription: fixture\n"
                 + (f"Multi-Arch: {multi}\n" if multi else "")
             )
-            if not omit:
-                data = tree / self.paths[name]
-                data.parent.mkdir(parents=True)
+            for path in (*extra, *(() if omit else (self.paths[name],))):
+                data = tree / path
+                data.parent.mkdir(parents=True, exist_ok=True)
                 data.write_text(name)
                 data.chmod(0o755)
             subprocess.run(
@@ -181,6 +197,71 @@ class ManagementDependencies(unittest.TestCase):
         self.assertEqual(package.read_bytes(), official.read_bytes())
         self.assertFalse((self.root / "github-output").exists())
         self.assertFalse(any(self.output.glob(f"{API}_*.deb")))
+
+    def gateway_packages(self):
+        for name, version in GATEWAYS.items():
+            self.paths[name] = f"usr/libexec/{name}"
+            self.fixture(name, version, extra=gateway_units(name))
+        return "Package: rpt-advanced\nDepends: libc6, " + ", ".join(
+            f"{name} (>= {version})" for name, version in GATEWAYS.items()
+        ) + "\n"
+
+    def test_gateway_image_only_stages_declared_signed_workers(self):
+        control = self.gateway_packages()
+        directory = self.output / "gateways"
+        # Only direct dependencies of the selected controller activate the split.
+        other = control.replace("Package: rpt-advanced", "Package: unrelated")
+        result = self.download("production", other, api_runtime=True, jitter=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(directory.exists())
+        self.assertFalse((self.root / "log").exists())
+        result = self.download(control=control, api_fixture=True, jitter=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(directory.exists())
+        result = self.download("production", control, api_runtime=True, jitter=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(list(self.output.iterdir()), [directory])
+        self.assertCountEqual((self.root / "log").read_text().splitlines(), GATEWAYS)
+        self.assertEqual(len(list(directory.iterdir())), len(GATEWAYS))
+        for name in GATEWAYS:
+            archive = next(self.repo.glob(f"{name}_*.deb"))
+            self.assertEqual((directory / archive.name).read_bytes(), archive.read_bytes())
+
+    def test_gateway_image_does_not_stage_quality_fixture_dependencies(self):
+        control = self.gateway_packages().replace(", ", ",\n ")
+        result = self.download("production", control, api_runtime=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertCountEqual((self.root / "log").read_text().splitlines(), GATEWAYS)
+        self.assertEqual({p.name for p in self.output.iterdir() if p.is_dir()}, {"gateways"})
+
+    def test_gateway_image_rejects_partial_and_ambiguous_dependencies(self):
+        control = self.gateway_packages()
+        dependency = "rpt-advanced-asl-gateway (>= 0.1.0~alpha5-1)"
+        for bad in ("libc6", dependency + " | other", dependency + ", " + dependency,
+                    dependency.replace(">=", "<<")):
+            with self.subTest(bad=bad):
+                result = self.download(control=control.replace(dependency, bad), api_runtime=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse((self.output / "gateways").exists())
+        self.assertFalse((self.root / "log").exists())
+
+    def test_gateway_image_rejects_unpublished_stale_or_invalid_worker(self):
+        control = self.gateway_packages()
+        name = "rpt-advanced-asl-gateway"
+        units = gateway_units(name)
+        self.assertNotEqual(self.download(control=control, api_runtime=True, missing=name).returncode, 0)
+        for change in ({"arch": "all"}, {"omit": True}, {"extra": units[1:]},
+                       {"extra": units[:-1]}, {"duplicate": True}):
+            with self.subTest(change=change):
+                options = {"extra": units, **change}
+                self.fixture(name, GATEWAYS[name], extra=units)
+                self.fixture(name, "0.1.0~alpha6-1", **options)
+                self.assertNotEqual(self.download(control=control, api_runtime=True).returncode, 0)
+                self.assertFalse((self.output / "gateways").exists())
+        self.fixture(name, GATEWAYS[name], extra=units)
+        result = self.download(control=control.replace("alpha5", "alpha6"), api_runtime=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.output / "gateways").exists())
 
     def test_test_image_rejects_api_older_than_controller_requires(self):
         self.paths[API] = "usr/bin/rpt-advanced-api"
