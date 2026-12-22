@@ -227,8 +227,49 @@ and owner of every profile. It publishes the return directory only after
 all three cases pass and prints its manifest digest. Pass that digest
 and the original run digest to the isolated worker for its own object
 and LLVM checks. Never derive either pin from the returned archive.
-This collector cannot boot a guest or authorize a test. The hosted media
-job still needs a trusted guest launcher before enabling this step.
+
+### Checked speech on native AMD64
+
+Use a trusted checkout of these tools outside the candidate workspace.
+The opt-in launcher needs a disposable Linux AMD64 runner with Docker
+BuildKit, Python 3.11 or later, `/usr/bin/qemu-system-x86_64` and existing
+read and write access to `/dev/kvm` for the non-root runner. Missing KVM
+stops the job. Keep the runner free of station credentials and devices.
+Prepare the dependency image first. Run the following from the trusted
+checkout for a clean, committed media candidate.
+
+```sh
+set -eu
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+export RPTADV_SPEECH_BASE="$work/boot"
+pin=$(bash tools/prepare-speech-guest.sh "$RPTADV_SPEECH_BASE")
+export RPTADV_SPEECH_BASE_SHA256="$pin"
+export RPTADV_CONTAINER_PULL=0 RPTADV_CONTAINER_PROFILE=media
+sh tools/run-in-quality-container.sh shared-quality:local "$candidate" --checked-speech
+```
+
+The guest build context contains only the pinned tools' Dockerfile, guest
+script and systemd unit. It checks Debian signatures and the two fixed
+package tables from the 15 December 2026 snapshot. Only that historical
+security snapshot permits an expired date. The current project archive
+must supply the exact signed packages. The guest uses the Debian 13.8
+kernel and runtime that the three fixture supervisors require.
+
+The first start runs `make checked-speech-pair`. After a clean exit, the
+host checks source, provider and binary identities. Each guest boots a
+fresh snapshot with no NIC. A read-only disk delivers one challenge and
+its inputs. The host reads the bounded archive from a separate raw disk
+and verifies process receipts, shutdown and profile ownership before
+starting another case. It rechecks the original pair before returning
+eight profiles for nine process exits. One interrupted companion in
+the memory case must have no profile.
+
+Only the host can populate the read-only inbox. The second start of
+the same container runs `make platform-verify` once and then `make coverage`
+to verify the reports. Keep challenge data, raw profiles and guest disks
+out of release assets. This tool runs only when explicitly requested.
+The ordinary media job and the ARM64 and package-only paths are unchanged.
 
 ### Constrained shared hosts
 

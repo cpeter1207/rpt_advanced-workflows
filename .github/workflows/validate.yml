@@ -26,6 +26,10 @@ jobs:
         run: python3 tools/test_quality_container.py
       - name: Verify offline speech guest returns
         run: python3 tools/test_speech_return.py
+      - name: Verify fixed speech inputs
+        run: python3 tools/test_speech_pair.py
+      - name: Verify isolated speech session and transport
+        run: python3 tools/test_speech_session.py
       - name: Verify performance and memory reporting
         run: python3 tools/test_resource_report.py
       - name: Verify installed image package selection

@@ -189,6 +189,14 @@ def profiles(case, archive, receipts, clean):
     return files
 
 
+def verify_case(folder, case, nonce, roles):
+    """Require the exact process receipts and all profiles before another boot."""
+    events = read(folder / "events", MIB)
+    archive = read(folder / "speech-fixture.tar", 130_000_000)
+    records, clean = verify_events(case, nonce, roles, archive, events)
+    return profiles(case, archive, records, clean)
+
+
 def collect(root: Path, destination: Path, request_sha: str, objects_sha: str) -> str:
     """Publish just one verified return to an unused private launcher path."""
     parent = destination.parent
@@ -209,11 +217,8 @@ def collect(root: Path, destination: Path, request_sha: str, objects_sha: str) -
         out.mkdir(mode=0o700)
         (out / "run.tsv").write_bytes(manifest)
         for case, nonce in request(manifest).items():
-            events = read(root / case / "events", MIB)
-            archive = read(root / case / "speech-fixture.tar", 130_000_000)
-            records, clean = verify_events(case, nonce, roles, archive, events)
             (out / case).mkdir(mode=0o700)
-            for name, data in profiles(case, archive, records, clean).items():
+            for name, data in verify_case(root / case, case, nonce, roles).items():
                 file = out / case / name
                 file.write_bytes(data)
                 sums[f"{case}/{name}"] = digest(data)

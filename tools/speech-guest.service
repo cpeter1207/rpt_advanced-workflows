@@ -1,0 +1,17 @@
+[Unit]
+Description=Disposable offline checked speech profile guest
+ConditionKernelCommandLine=systemd.unit=speech-guest.service
+ConditionKernelCommandLine=speech_payload
+Wants=dbus.service dev-vdb.device dev-vdc.device
+After=dbus.service dev-vdb.device dev-vdc.device
+SuccessAction=poweroff-force
+FailureAction=poweroff-force
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /opt/trial/speech-guest.sh
+TimeoutStartSec=240s
+TimeoutStopSec=15s
+StandardOutput=tty
+TTYPath=/dev/console
+StandardError=journal

@@ -115,7 +115,14 @@ class MediaBuildTests(unittest.TestCase):
 
 class LauncherTests(unittest.TestCase):
     def run_launcher(
-        self, profile="constrained", socket="0", pull="1", result=0, locked=False
+        self,
+        profile="constrained",
+        socket="0",
+        pull="1",
+        result=0,
+        locked=False,
+        checked=False,
+        prepared=False,
     ):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -125,6 +132,10 @@ import json, os, sys
 with open(os.environ["CAPTURE"], "a") as f:
     f.write(json.dumps(sys.argv[1:]) + "\\n")
 args = sys.argv[1:]
+if args[:2] == ["image", "inspect"]:
+    print("sha256:" + "a" * 64)
+if args and args[0] == "create":
+    open(args[args.index("--cidfile") + 1], "w").write("b" * 64)
 if args[:2] == ["image", "pull"]:
     print("Digest: sha256:" + "a" * 64)
 if args and args[0] == "run":
@@ -155,14 +166,21 @@ if args and args[0] == "run":
                 RPTADV_CONTAINER_DOCKER_SOCKET=socket,
                 RPTADV_CONTAINER_PULL=pull,
             )
+            if prepared:
+                env["RPTADV_SPEECH_BASE"] = str(root / "missing-guest")
+                env["RPTADV_SPEECH_BASE_SHA256"] = "c" * 64
+                git = root / "git"
+                git.write_text(
+                    '#!/bin/sh\ncase "$3" in rev-parse) echo ' + "d" * 40 + ";; esac\n"
+                )
+                git.chmod(0o755)
             completed = subprocess.run(
                 [
                     "sh",
                     str(SCRIPT),
                     "example:latest",
                     str(root),
-                    "printf",
-                    "one argument",
+                    *(["--checked-speech"] if checked else ["printf", "one argument"]),
                 ],
                 env=env,
                 check=False,
@@ -207,6 +225,37 @@ if args and args[0] == "run":
         )
         self.assertIn(["container", "rm", "--force", "test-owned-container"], calls)
         self.assertTrue(any(c[:2] == ["image", "pull"] for c in calls))
+
+    def test_checked_speech_without_prepared_guest_stops_before_build(self):
+        run, calls = self.run_launcher(profile="media", pull="0", checked=True)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertFalse(any(c[0] in ("run", "start", "create") for c in calls))
+
+    def test_media_builder_restricts_writes_and_cleans_up_on_bad_seed(self):
+        result, calls = self.run_launcher(
+            profile="media", pull="0", checked=True, prepared=True
+        )
+        self.assertNotEqual(result.returncode, 0)
+        [create] = [call for call in calls if call[0] == "create"]
+        self.assertIn("--network=none", create)
+        self.assertIn("--cap-drop=ALL", create)
+        self.assertIn("--security-opt=no-new-privileges", create)
+        self.assertIn("--user=1001:1002", create)
+        root = create[create.index("--volume") + 1]
+        self.assertTrue(root.endswith(":/workspace:ro"))
+        self.assertNotIn("docker.sock", str(create))
+        mounts = [create[i + 1] for i, s in enumerate(create) if s == "--mount"]
+        self.assertEqual(len(mounts), 4)
+        for name in ("build", "target"):
+            self.assertIn(
+                f"type=bind,source={root.split(':')[0]}/{name},target=/workspace/{name}",
+                mounts,
+            )
+        self.assertTrue(mounts[2].endswith("target=/run/speech-inbox,readonly"))
+        self.assertTrue(mounts[3].endswith("target=/speech-build.sh,readonly"))
+        self.assertEqual(create[-2:], ["sha256:" + "a" * 64, "/speech-build.sh"])
+        self.assertFalse(any(call[0] in ("start", "run") for call in calls))
+        self.assertIn(["container", "rm", "--force", "b" * 64], calls)
 
     def test_media_requires_local_image_and_rejects_docker_socket(self):
         for pull, socket in (("1", "0"), ("0", "1")):

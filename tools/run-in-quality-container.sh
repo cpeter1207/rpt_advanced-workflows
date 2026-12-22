@@ -50,6 +50,12 @@ case $profile in
 		exit 2
 		;;
 esac
+if [ "$1" = "--checked-speech" ]; then
+	test "$#" = 1
+	test "$profile" = media
+	test -n "${RPTADV_SPEECH_BASE:?missing trusted speech guest}"
+	test -n "${RPTADV_SPEECH_BASE_SHA256:?missing trusted guest seal}"
+fi
 if [ "$profile" = constrained ]; then
 	# Serialize constrained runs by this account across all project workspaces.
 	lock_dir="$HOME/.cache/rpt-advanced"
@@ -125,6 +131,33 @@ case $(uname -s) in
 		export MSYS_NO_PATHCONV=1
 		;;
 esac
+
+if [ "$1" = "--checked-speech" ]; then
+	test -z "$source_tracked_dirty"
+	test -z "$(git -C "$root" status --porcelain --untracked-files=all)"
+	tree=$(git -C "$root" rev-parse 'HEAD^{tree}')
+	tools=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
+	inbox="$cid_dir/inbox"
+	mkdir -m 700 "$inbox"
+	# The checkout stays read-only across both starts. Never accept prior output.
+	mkdir -m 700 "$root/build" "$root/target"
+	docker create --env "RPTADV_QUALITY_IMAGE=$image_id" \
+		--env "RPTADV_SOURCE_REVISION=$source_revision" \
+		--env RPTADV_SOURCE_TRACKED_DIRTY= --cidfile "$docker_cidfile" \
+		--name "$name" --label rpt_advanced.test=true \
+		--label "$project_label" --label "$scope_label" \
+		--network=none --cap-drop=ALL --security-opt=no-new-privileges \
+		--user="$media_uid:$media_gid" --env CARGO_NET_OFFLINE=true \
+		--volume "$host_root:/workspace:ro" --workdir /workspace \
+		--mount "type=bind,source=$host_root/build,target=/workspace/build" \
+		--mount "type=bind,source=$host_root/target,target=/workspace/target" \
+		--mount "type=bind,source=$inbox,target=/run/speech-inbox,readonly" \
+		--mount "type=bind,source=$tools/speech-build.sh,target=/speech-build.sh,readonly" \
+		--entrypoint /bin/sh "$image_id" /speech-build.sh >/dev/null
+	python3 -IB "$tools/speech_session.py" "$(cat "$cidfile")" "$root" "$inbox" \
+		"$RPTADV_SPEECH_BASE" "$RPTADV_SPEECH_BASE_SHA256" "$tree"
+	exit 0
+fi
 
 if [ "$profile" = constrained ]; then
 	# Keep compilation and tests serial; cap the whole container independently.
