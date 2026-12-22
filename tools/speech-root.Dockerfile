@@ -16,7 +16,11 @@ cat > /etc/apt/sources.list <<EOF
 deb [signed-by=$key] $archive/debian/20261215T151000Z/ trixie main
 deb [signed-by=$key check-valid-until=no] $archive/debian-security/20261215T151000Z/ trixie-security main
 EOF
-echo 'Acquire::Retries "3";' >/etc/apt/apt.conf.d/99guest
+# The slim stage does not install the openssl package's default CA links.
+cat >/etc/apt/apt.conf.d/99guest <<'CONF'
+Acquire::Retries "3";
+Acquire::https::CAInfo "/etc/ssl/certs/ca-certificates.crt";
+CONF
 apt-get -o Acquire::GzipIndexes=false update --error-on=any
 cd /var/lib/apt/lists
 sha256sum *_dists_trixie_main_binary-amd64_Packages | cut -d' ' -f1 |
@@ -89,7 +93,6 @@ c59f9015342de9c2dcb2decccb3d83218849fe3e4388c723a6528254fd7606f0  /usr/lib/x86_6
 HASH
 rm -rf /var/lib/apt/lists/* /var/lib/dbus/machine-id
 rm -f /etc/apt/sources.list /usr/sbin/policy-rc.d
-install -d -m0755 /dev /proc /run /sys
 : > /etc/machine-id
 install -d -m0755 /opt/trial
 ROOT

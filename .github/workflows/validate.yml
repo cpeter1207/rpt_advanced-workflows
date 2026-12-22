@@ -10,6 +10,9 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
       - name: Verify release package staging
         run: python3 tools/test_release_artifact_path.py
       - name: Verify SD image release manifest
@@ -39,3 +42,15 @@ jobs:
       - name: Verify private Sofia provisioning
         run: python3 tools/test_private_sofia.py
       - uses: raven-actions/actionlint@v2
+      - name: Prepare the verified AMD64 guest when its inputs change
+        if: github.event_name == 'pull_request'
+        run: |
+          set -euo pipefail
+          if git diff --quiet HEAD^1 HEAD -- tools/{prepare-speech-guest.sh,speech-root.Dockerfile,speech-guest.sh,speech-guest.service}; then
+            exit 0
+          else
+            test "$?" -eq 1
+          fi
+          work=$(mktemp -d "$RUNNER_TEMP/speech-base.XXXXXXXX")
+          trap 'rm -rf -- "$work"' EXIT
+          bash tools/prepare-speech-guest.sh "$work/boot"

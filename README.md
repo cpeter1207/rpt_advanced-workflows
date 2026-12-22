@@ -235,6 +235,11 @@ The opt-in launcher needs a disposable Linux AMD64 runner with Docker
 BuildKit, Python 3.11 or later, `/usr/bin/qemu-system-x86_64` and existing
 read and write access to `/dev/kvm` for the non-root runner. Missing KVM
 stops the job. Keep the runner free of station credentials and devices.
+Pull requests that change guest preparation build its five verified files
+on a disposable AMD64 runner. The slim stage directs APT to the CA bundle
+from the pinned quality image before it reads the signed Debian snapshots.
+This check finishes before guest startup and runs no media tests.
+
 Prepare the dependency image first. Run the following from the trusted
 checkout for a clean, committed media candidate.
 
