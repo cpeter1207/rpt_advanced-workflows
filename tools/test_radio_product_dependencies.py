@@ -780,6 +780,35 @@ CALLBACK_FIELDS
                         result.returncode, 0 if accepted else 1, result.stderr
                     )
 
+    def test_quality_image_supplies_product_speech_peer_linker(self):
+        dockerfile = (ROOT / "containers/quality.Dockerfile").read_text()
+        verification = (ROOT / ".github/workflows/images.yml").read_text()
+        self.assertIn("libsystemd-dev", dockerfile.split())
+        self.assertIn("dpkg-query -W libsystemd-dev", verification)
+        self.assertIn("pkg-config --variable=libdir libsystemd", verification)
+        # Run the actual image shell fragment on both matching and distinct files.
+        probe = verification.split(
+            "systemd_libdir=$(pkg-config --variable=libdir libsystemd) &&", 1
+        )[1].split("dpkg-query -W libsensors5", 1)[0] + " true"
+        with tempfile.TemporaryDirectory() as temp:
+            runtime = Path(temp) / "libsystemd.so.0"
+            link = Path(temp) / "libsystemd.so"
+            runtime.touch()
+            for state in ("missing", "unrelated", "matched"):
+                with self.subTest(state=state):
+                    if state == "unrelated":
+                        link.touch()
+                    elif state == "matched":
+                        link.unlink()
+                        link.symlink_to(runtime.name)
+                    result = subprocess.run(
+                        ["sh", "-c", probe],
+                        env={"PATH": os.environ["PATH"], "systemd_libdir": temp},
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertEqual(result.returncode == 0, state == "matched", result.stderr)
+
     def test_image_supplies_site_adapter_dependencies(self):
         dockerfile = (ROOT / "containers/quality.Dockerfile").read_text()
         verification = (ROOT / ".github/workflows/images.yml").read_text()

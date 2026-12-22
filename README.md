@@ -15,7 +15,9 @@ production builds. Workflow validation runs independently on pull requests.
 
 The manually dispatched **Publish quality images** workflow builds Debian 13
 images on native amd64/arm64 runners. It provides the current Rust toolchain,
-FFmpeg, libclang, and SpeexDSP runtime and development files. Debian's
+FFmpeg, libclang, and SpeexDSP runtime and development files. Both images
+also provide `libsystemd-dev` for the Product speech client. The image check
+verifies that its linker alias resolves to the installed runtime. Debian's
 `sip-tester` supplies independent SIPp protocol scenarios; both native image smoke
 tests execute its version command, which conventionally exits 99. This is a test
 prerequisite. The image also installs pinned ring, samplerate, PortAudio/ALSA,
@@ -201,6 +203,32 @@ For a media job, set `RPTADV_CONTAINER_PROFILE=media` and
 and GID, disables networking, drops capabilities and rejects a Docker
 socket. The caller must check the isolated voice fixture before approving
 speech tests. Selecting this profile never grants that approval.
+
+For a checked speech run on AMD64, the trusted launcher must keep the
+attempt in a private directory outside the checkout. Start with only
+the checked `objects.tsv`. Pin its SHA-256, the Git tree ID and a SHA-256
+of the immutable guest inputs. Prepare the run before any guest boots.
+
+```sh
+run_sha=$(python3 tools/speech_return.py prepare "$attempt" "$tree" "$inputs_sha" "$objects_sha")
+```
+
+Give each guest only its own nonce from `run.tsv`. After all guests stop,
+put the independently filtered console file `events` and the uncompressed
+`speech-fixture.tar` in each of `amy`, `absent` and `memory` under that
+directory. Use absolute paths with an unused destination.
+
+```sh
+python3 tools/speech_return.py collect "$attempt" "$destination" "$run_sha" "$objects_sha"
+```
+
+The command checks the invocation order, exit status, archive digest
+and owner of every profile. It publishes the return directory only after
+all three cases pass and prints its manifest digest. Pass that digest
+and the original run digest to the isolated worker for its own object
+and LLVM checks. Never derive either pin from the returned archive.
+This collector cannot boot a guest or authorize a test. The hosted media
+job still needs a trusted guest launcher before enabling this step.
 
 ### Constrained shared hosts
 

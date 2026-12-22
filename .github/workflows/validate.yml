@@ -24,6 +24,8 @@ jobs:
         run: python3 tools/test_focused_coverage.py
       - name: Verify constrained quality launcher
         run: python3 tools/test_quality_container.py
+      - name: Verify offline speech guest returns
+        run: python3 tools/test_speech_return.py
       - name: Verify performance and memory reporting
         run: python3 tools/test_resource_report.py
       - name: Verify installed image package selection
