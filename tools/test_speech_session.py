@@ -15,6 +15,19 @@ import test_speech_return as receipts
 
 
 class MachineTests(unittest.TestCase):
+    def test_first_guest_record_starts_after_unterminated_console_output(self):
+        # PID 1 can leave terminal control bytes without a line ending.
+        script = Path(__file__).with_name("speech-guest.sh").read_text()
+        self.assertIn(r"printf '\nSP_KVM_ONLY_OK\n'", script.splitlines())
+        prefix = b"\x1b[?25h\x1b[0m"
+        marker = b"SP_KVM_ONLY_OK\r\n"
+        finish = sr.END.encode() + b"\r\n[   8.0393] reboot: Power down\r\n"
+        self.assertNotIn(b"SP_KVM_ONLY_OK", vm.console(prefix + marker + finish))
+        self.assertEqual(
+            vm.console(prefix + b"\r\n" + marker + finish),
+            b"SP_KVM_ONLY_OK\n" + sr.END.encode() + b"\nPOWER_DOWN\n",
+        )
+
     def test_snapshot_uses_the_copied_ca_bundle_before_first_update(self):
         recipe = Path(__file__).with_name("speech-root.Dockerfile").read_text()
         setup, _ = recipe.split("apt-get -o Acquire::GzipIndexes=false update --error-on=any", 1)

@@ -51,7 +51,8 @@ done
 [[ $(cat /sys/block/vdb/ro) == 1 && $(cat /sys/block/vdc/ro) == 0 ]]
 [[ $(cat /sys/block/vdc/size) == 253908 ]]
 cmp -s -n 130000896 /dev/zero /dev/vdc
-echo SP_KVM_ONLY_OK
+# A quiet boot can leave terminal control bytes on an unfinished line.
+printf '\nSP_KVM_ONLY_OK\n'
 
 stage=payload
 base=/opt/trial/rpt-speech-matched
