@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Exercise signed management intake without contacting or installing on a host."""
 
 import os
@@ -315,6 +314,65 @@ class ManagementDependencies(unittest.TestCase):
             f"{name} (>= {version})" for name, version in GATEWAYS.items()
         ) + "\n"
 
+    def echo_packages(self):
+        worker = "rpt-advanced-echolink-gateway"
+        lib = f"usr/lib/{self.triplet}"
+        runtimes = {
+            "librptadvecholink1": f"{lib}/librptadv_echolink.so.1",
+            "librptadv-gateway-pcm1": f"{lib}/librptadv_gateway_pcm.so.1",
+            "librptadv-codec-gsm1": f"{lib}/librptadv_codec_gsm.so.1",
+            "librptadv-codec-speex1": f"{lib}/librptadv_codec_speex.so.1",
+            JITTER: f"{lib}/rpt_advanced/librptadv_jitter_adapter.so.1",
+            "librptadv-control-standalone-adapter1": f"{lib}/rpt_advanced/librptadv_control_standalone_adapter.so.1",
+        }
+        self.paths[worker] = f"usr/libexec/{worker}"
+        self.fixture(worker, GATEWAYS[worker], extra=gateway_units(worker))
+        self.paths.update(runtimes)
+        for name in runtimes:
+            self.fixture(name, "1.0.0-1")
+        return (worker, *runtimes)
+
+    def test_echo_fixture_uses_signed_closure_only_for_selected_controller(self):
+        names = self.echo_packages()
+        control = f"Package: rpt-advanced\nDepends: libc6,\n {names[0]} (>= {GATEWAYS[names[0]]})\n"
+        fixture = self.output / "echo-fixture"
+        for other, enabled in [(control.replace("rpt-advanced\n", "other\n"), True), (control, False)]:
+            result = self.download(control=other, api_fixture=enabled, jitter=False)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse(fixture.exists())
+        self.assertFalse((self.root / "log").exists())
+        result = self.download(control=self.gateway_packages(), api_fixture=True, jitter=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertCountEqual((self.root / "log").read_text().splitlines(), names)
+        self.assertEqual(list(self.output.iterdir()), [fixture])
+        self.assertEqual(len(list(fixture.glob("*.deb"))), len(names))
+        self.assertEqual(len((fixture / "SHA256SUMS").read_text().splitlines()), len(names))
+        subprocess.run(["sha256sum", "--strict", "--quiet", "-c", "SHA256SUMS"], cwd=fixture, check=True)
+        for name in names:
+            archive = next(self.repo.glob(f"{name}_*.deb"))
+            self.assertEqual((fixture / archive.name).read_bytes(), archive.read_bytes())
+
+    def test_echo_fixture_rejects_incomplete_or_mismatched_inputs_before_handoff(self):
+        worker, library, pcm, *rest = self.echo_packages()
+        clause = f"{worker} (>= {GATEWAYS[worker]})"
+        control = f"Package: rpt-advanced\nDepends: libc6, {clause}\n"
+
+        def rejected(text=control, missing=""):
+            result = self.download(control=text, missing=missing, api_fixture=True, jitter=False)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse((self.output / "echo-fixture").exists())
+
+        rejected(missing=rest[0])
+        rejected(control.replace("alpha2", "alpha3"))
+        rejected(control.replace(clause, clause + " | other"))
+        rejected(control.replace(clause, f"{clause}, {clause}"))
+        for name, options in [(library, {"arch": "all"}), (pcm, {"omit": True}),
+                              (JITTER, {"duplicate": True}), (worker, {"extra": gateway_units(worker)[:1]})]:
+            with self.subTest(package=name):
+                self.fixture(name, "2.0.0-1", **options)
+                rejected()
+                self.fixture(name, "1.0.0-1")
+
     def test_gateway_image_only_stages_declared_signed_workers(self):
         control = self.gateway_packages()
         directory = self.output / "gateways"
@@ -324,7 +382,7 @@ class ManagementDependencies(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(directory.exists())
         self.assertFalse((self.root / "log").exists())
-        result = self.download(control=control, api_fixture=True, jitter=False)
+        result = self.download(control=control, jitter=False)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(directory.exists())
         result = self.download("production", control, api_runtime=True, jitter=False)

@@ -29,8 +29,9 @@ if [ -n "$reviewer" ]; then
 	mkdir -p "$source/rust/product" "$source/build" "$sdk"
 	# Match precisely the source and library paths embedded in the native build.
 	cp --parents tests/managed_station_fixture/run_reviews.py tests/managed_station_fixture/audio.c \
-		tests/managed_station_fixture/gpio.c tests/sip_digest_fixture.py \
+		tests/managed_station_fixture/gpio.c \
 		rust/peer-support/tests/https-pki.sh "$source"
+	stage_loopback_sip_fixture "$source"
 	cp build/rpt-advanced build/librptadv_*.so.* "$source/build/"
 	cp "$reviewer" "$input/fixture/product-reviewer"
 	for package in dependencies/packages/*.deb; do
