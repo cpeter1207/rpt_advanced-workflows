@@ -33,7 +33,7 @@ RUN set -- /tmp/dependencies/*.deb && \
       > /etc/apt/preferences.d/rpt-compiler-backports && \
     apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       rustc/trixie-backports cargo/trixie-backports \
-      curl ffmpeg jq libclang-dev libspeexdsp1 libspeexdsp-dev \
+      curl ffmpeg jq libclang-dev libspeexdsp1 libspeexdsp-dev libsystemd-dev \
       libsensors5 libsensors-dev libgpiod3 libgpiod-dev python3-pip sip-tester "$@" && \
     rm -rf /var/lib/apt/lists/* /tmp/dependencies
 RUN python3 -m pip install --break-system-packages --no-cache-dir --disable-pip-version-check \
