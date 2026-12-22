@@ -106,11 +106,16 @@ stage_loopback_systemd()
 {
 	input_root=$1
 	systemd_packages=$2
+	case "${3-}" in
+		'') start_seconds=250 ;;
+		managed-batch) start_seconds=600 ;;
+		*) return 2 ;;
+	esac
 	(cd "$systemd_packages" && sha256sum --strict -c SHA256SUMS)
 	install -d "$input_root/fixture/debian"
 	cp "$systemd_packages/"*.deb "$input_root/fixture/debian/"
 	install -Dm755 "$(dirname "$0")/loopback-systemd-boot.sh" "$input_root/fixture/boot"
-	cat >"$input_root/fixture/managed-fixture.service" <<'UNIT'
+	cat >"$input_root/fixture/managed-fixture.service" <<UNIT
 [Unit]
 Description=Managed isolated controller integration fixtures
 SuccessAction=poweroff-force
@@ -118,7 +123,7 @@ FailureAction=poweroff-force
 [Service]
 Type=oneshot
 ExecStart=/bin/bash /fixture/run
-TimeoutStartSec=250
+TimeoutStartSec=$start_seconds
 StandardOutput=journal+console
 StandardError=journal+console
 UNIT
@@ -126,8 +131,14 @@ UNIT
 
 create_loopback_systemd_container()
 {
+	test "$#" -eq 1 || return 2
+	case "$1" in
+		standard) shift ;;
+		signed-turn) ;;
+		*) return 2 ;;
+	esac
 	# No host mounts, no host PID/cgroup namespace, and no interface other than lo.
 	# Only the disposable sibling needs privileges for packaged systemd hardening.
 	create_loopback_container --privileged --cgroupns private --tmpfs /run --tmpfs /run/lock \
-		--stop-signal SIGRTMIN+3 --entrypoint /bin/sh "$image" /fixture/boot
+		--stop-signal SIGRTMIN+3 --entrypoint /bin/sh "$image" /fixture/boot "$@"
 }

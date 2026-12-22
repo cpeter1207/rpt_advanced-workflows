@@ -4,6 +4,12 @@ set -eu
 directory=${1:?directory for exact signed Debian packages}
 shift
 mkdir -p "$directory/partial"
+# Keep D-Bus and the broader FFmpeg closure private to the ordinary sibling.
+if [ "${directory##*/}" = phone-systemd ] && [ -f "$directory/../managed-media/SHA256SUMS" ]; then
+    sh "$0" "$directory/../managed-systemd" "$@" \
+        dbus dbus-bin dbus-daemon dbus-session-bus-common dbus-system-bus-common libdbus-1-3 \
+        libopus0 ffmpeg libavcodec61 libavutil59 libavfilter10 libswresample5
+fi
 # The shared invocation already includes libgsm1. EchoLink also needs Speex
 # for its codec and SpeexDSP for the signed jitter adapter.
 if [ -f "$directory/../echo-fixture/SHA256SUMS" ]; then

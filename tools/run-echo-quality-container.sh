@@ -77,7 +77,7 @@ if [ "$systemd_worker" = true ]; then
 	stage_loopback_systemd "$input" dependencies/packages/phone-systemd
 	install -Dm644 "$(dirname "$0")/run-echo-with-signed-systemd.sh" "$input/fixture/run"
 	printf '%s\n' "$workspace" "$multiarch" "$parent_netns" >"$input/fixture/echo-config"
-	create_loopback_systemd_container
+	create_loopback_systemd_container standard
 else
 	create_loopback_container \
 		--env RUST_TEST_THREADS=1 --env 'LLVM_PROFILE_FILE=/fixture/profiles/%p-%m.profraw' \

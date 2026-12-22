@@ -86,6 +86,158 @@ def gateway_units(name):
 
 
 class ManagementDependencies(unittest.TestCase):
+    def test_managed_batch_budget_is_scoped_to_the_ordinary_reviewer(self):
+        runner = (ROOT / "tools/run-managed-quality-container.sh").read_text()
+        self.assertIn('stage_loopback_systemd "$input" dependencies/packages/managed-systemd managed-batch', runner)
+        self.assertIn("timeout 650 docker container start --attach", runner)
+        helper = ROOT / "tools/loopback-quality-container.sh"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "fixture.deb").touch()
+            (root / "SHA256SUMS").write_bytes(
+                subprocess.check_output(["sha256sum", "fixture.deb"], cwd=root)
+            )
+            for args, seconds in (([], 250), (["managed-batch"], 600)):
+                target = root / str(seconds)
+                subprocess.run(
+                    ["sh", "-ec", '. "$0"; stage_loopback_systemd "$@"', helper, target, root, *args],
+                    check=True, capture_output=True,
+                )
+                unit = (target / "fixture/managed-fixture.service").read_text()
+                self.assertEqual([line for line in unit.splitlines() if line.startswith("TimeoutStartSec=")],
+                                 [f"TimeoutStartSec={seconds}"])
+
+    def test_managed_runner_rejects_bad_identity_before_docker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            invoked = root / "docker"
+            invoked.write_text("#!/bin/sh\ntouch \"$SEEN\"\nexit 1\n")
+            invoked.chmod(0o755)
+            regular = root / "target/llvm-cov-target/release"
+            reviewer = regular / "deps/rptadv_product-abcd"
+            cli, product = regular / "rpt-advanced-cli", root / "build/rpt-advanced"
+            for executable in (reviewer, cli, product):
+                executable.parent.mkdir(parents=True, exist_ok=True)
+                executable.write_bytes(b"fixture")
+                executable.chmod(0o755)
+            env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ["PATH"],
+                       GITHUB_ACTIONS="true", RUNNER_ARCH="X64", RPTADV_COVERAGE_JOB_CONTAINER="test",
+                       RPTADV_COVERAGE_REVIEWER=str(reviewer), RPTADV_TEST_OPERATOR_CLI=str(cli),
+                       CARGO_TARGET_DIR=str(regular.parent), LLVM_PROFILE_FILE=str(root / "%p-%m.profraw"),
+                       SEEN=str(root / "docker-called"))
+            script = ROOT / "tools/run-managed-quality-container.sh"
+            self.assertTrue(script.is_file())
+            for mode, args in [
+                ("split", (reviewer, cli, product)),
+                ("coverage", (product, cli, product)),
+                ("coverage", (reviewer, product, product)),
+                ("coverage", (reviewer, cli, cli)),
+                ("native", (reviewer, cli, product)),
+            ]:
+                with self.subTest(mode=mode, args=args):
+                    result = subprocess.run(["sh", script, mode, *args], env=env, cwd=root,
+                                            capture_output=True, check=False)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertFalse((root / "docker-called").exists())
+            # A real selection must reach only the intercepted image inspection.
+            native = regular.parent / "debug/deps/rptadv_product-abcd"
+            native.parent.mkdir(parents=True)
+            native.write_bytes(b"fixture")
+            native.chmod(0o755)
+            modes = [("native", native)]
+            if self.arch == "amd64":
+                modes.append(("coverage", reviewer))
+            for mode, selected in modes:
+                settings = dict(env, RUNNER_ARCH={"amd64": "X64", "arm64": "ARM64"}[self.arch])
+                if mode == "native":
+                    settings.pop("RPTADV_COVERAGE_REVIEWER")
+                    settings.pop("LLVM_PROFILE_FILE")
+                result = subprocess.run(["sh", script, mode, selected, cli, product],
+                                        env=settings, cwd=root, capture_output=True, check=False)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertTrue((root / "docker-called").exists(), result.stderr)
+                (root / "docker-called").unlink()
+
+    def managed_inputs(self):
+        self.media_inputs()
+        self.gateway_packages()
+        self.echo_packages()
+        lib = f"usr/lib/{self.triplet}"
+        extra = {
+            "librptadvmedia-dev": "usr/include/rptadvmedia/rptadvmedia.h",
+            "librptadv-sip-adapter2": f"{lib}/librptadv_sip_adapter.so.2",
+            "libsofia-sip-ua0": "usr/lib/libsofia-sip-ua.so.0",
+        }
+        for role in ("file", "speech"):
+            extra[f"librptadv-{role}-adapter2"] = f"{lib}/rpt_advanced/librptadv_{role}_adapter.so.2"
+            extra[f"librptadv-{role}-adapter-dev"] = (
+                f"usr/include/rpt_advanced/{role}/rptadv_{role}_adapter.h"
+            )
+        for pkg in ("librate-adjusting-pcm-ring3", "librate-adjusting-pcm-ring3-dev",
+                    "librptadv-samplerate-adapter2", "librptadv-samplerate-adapter-dev"):
+            extra[pkg] = "usr/share/" + pkg
+        for suffix in ("iax2-client2", "ilbc2-2", "bcg729-gpl2-0", "dialogic1",
+                       "codec-pcm1", "codec-spandsp1", "codec-ilbc1", "codec-opus1",
+                       "codec-g7111", "codec-ffmpeg1", "codec-dialogic1", "codec-bcg7291"):
+            extra["librptadv-" + suffix] = "usr/share/" + suffix
+        self.paths.update(extra)
+        for name in extra:
+            self.fixture(name, "2.0.0-1" if name == "librptadvmedia-dev" else "4.0.0-1")
+        (self.root / "tests").mkdir()
+        (self.root / "tests/run_signed_managed_fixture_inside.sh").write_text("exit 1\n")
+        return (
+            "Source: fixture\nBuild-Depends: libc6,\n librptadvmedia-dev (>= 0.1.0~alpha3-1)\n\n"
+            "Package: rpt-advanced\nDepends: libc6,\n rpt-advanced-media (>= 1.0),\n "
+            + ",\n ".join(f"{name} (>= {version})" for name, version in GATEWAYS.items()) + "\n"
+        )
+
+    def test_managed_reviews_require_separate_signed_worker_and_gateway_sets(self):
+        result = self.download(control=self.managed_inputs(), api_fixture=True, jitter=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for group, count in (("managed-signed", 21), ("managed-media", 13)):
+            directory = self.output / group
+            self.assertEqual(len(list(directory.glob("*.deb"))), count)
+            manifest = (directory / "SHA256SUMS").read_text().splitlines()
+            self.assertEqual(len(manifest), count)
+            subprocess.run(["sha256sum", "--strict", "--quiet", "-c", "SHA256SUMS"],
+                           check=True, cwd=directory)
+        self.assertFalse(any(self.output.glob("rpt-advanced-*.deb")))
+        self.assertFalse(any((self.output / "managed-signed").glob("*echolink*.deb")))
+
+    def test_managed_reviews_reject_a_stale_paired_ring(self):
+        control = self.managed_inputs()
+        for name in ("librate-adjusting-pcm-ring3", "librate-adjusting-pcm-ring3-dev"):
+            self.fixture(name, "3.0.0~alpha6-1")
+        result = self.download(control=control, api_fixture=True, jitter=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.output / "managed-media").exists())
+
+    def test_managed_debian_prerequisites_are_separate_from_phone(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # No package manager runs. Record only the requested dependency lists.
+            apt = root / "apt-get"
+            apt.write_text(
+                "#!/bin/sh\nset -eu\nout=${2#Dir::Cache::archives=}\n"
+                "test -d \"$out/partial\"\nprintf '%s\\n' \"$@\" >\"$out/fake.deb\"\n"
+            )
+            apt.chmod(0o755)
+            for group in ("managed-media", "echo-fixture"):
+                directory = root / group
+                directory.mkdir()
+                (directory / "SHA256SUMS").touch()
+            subprocess.run(
+                ["sh", ROOT / "tools/stage-phone-systemd-apt.sh",
+                 root / "phone-systemd", "libgsm1", "libspandsp2t64"],
+                check=True, env=dict(os.environ, PATH=str(root) + os.pathsep + os.environ["PATH"]),
+            )
+            for group in ("managed-systemd", "phone-systemd"):
+                args = (root / group / "fake.deb").read_text().splitlines()
+                for package in ("libgsm1", "libspandsp2t64", "libspeex1", "libspeexdsp1",
+                                "systemd", "--download-only", "APT::Get::AllowUnauthenticated=false"):
+                    self.assertIn(package, args)
+                for package in ("dbus", "dbus-daemon", "libopus0", "ffmpeg", "libswresample5"):
+                    self.assertEqual(package in args, group == "managed-systemd")
 
     def media_inputs(self):
         self.paths.update({

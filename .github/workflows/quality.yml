@@ -93,6 +93,9 @@ jobs:
           command: >-
             if [ "$RPTADV_USE_MANAGED_PHONE_FIXTURES" = true ]; then
             export RPTADV_PHONE_FIXTURE_RUNNER="$GITHUB_ACTION_PATH/../../../tools/run-phone-quality-container.sh";
+            if [ -f tests/run_signed_managed_fixture_inside.sh ]; then
+            export RPTADV_MANAGED_FIXTURE_RUNNER="$GITHUB_ACTION_PATH/../../../tools/run-managed-quality-container.sh";
+            fi;
             fi;
             make --assume-old=distcheck ${{ inputs.amd64_suite_in_coverage && matrix.arch == 'amd64' && 'platform-release-verify' || 'platform-verify' }}
       # Check the source archive before dpkg generates files below debian/.
@@ -149,6 +152,9 @@ jobs:
           command: >-
             if [ "$RPTADV_USE_MANAGED_PHONE_FIXTURES" = true ]; then
             export RPTADV_PHONE_FIXTURE_RUNNER="$GITHUB_ACTION_PATH/../../../tools/run-phone-quality-container.sh";
+            if [ -f tests/run_signed_managed_fixture_inside.sh ]; then
+            export RPTADV_MANAGED_FIXTURE_RUNNER="$GITHUB_ACTION_PATH/../../../tools/run-managed-quality-container.sh";
+            fi;
             fi;
             make coverage
             RPTADV_TURN_COVERAGE_RUNNER="$GITHUB_ACTION_PATH/../../../tools/run-turn-quality-container.sh"

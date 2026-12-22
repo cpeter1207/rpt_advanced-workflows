@@ -396,10 +396,16 @@ elif command == ["container", "create"]:
         assert args[args.index("--network") + 1] == "none"
         assert args[args.index("--cgroupns") + 1] == "private"
         assert not {"--volume", "-v", "--mount", "--pid"} & set(args)
-        assert args[args.index("--entrypoint") + 1] == "/bin/sh" and args[-1] == "/fixture/boot"
+        assert args[args.index("--entrypoint") + 1] == "/bin/sh"
+        assert [args[i + 1] for i, a in enumerate(args) if a == "--tmpfs"] == ["/run", "/run/lock"]
+        if os.environ.get("MOCK_ECHO"):
+            assert args[-1] == "/fixture/boot" and "signed-turn" not in args
+        else:
+            assert args[-2:] == ["/fixture/boot", "signed-turn"]
         pattern = "/fixture/profiles/webrtc-relay-%p.profraw"
     else:
         assert "--privileged" not in args
+        assert "signed-turn" not in args
         pattern, = (a.split("=", 1)[1] for a in args if a.startswith("LLVM_PROFILE_FILE="))
     (root / "profile-path").write_text(pattern)
     directory = next(
@@ -627,6 +633,46 @@ elif command not in (["container", "ls"], ["container", "rm"]):
 
 
 class TurnProfileTests(LoopbackProfileFixture, unittest.TestCase):
+    def test_turn_credentials_require_a_fresh_private_run_tmpfs(self):
+        # Extract only the mount predicate. No boot or real mount executable is available.
+        boot = SCRIPT.with_name("loopback-systemd-boot.sh").read_text()
+        self.assertIn('test "$1" = signed-turn', boot)
+        self.assertIn('test "$$" = 1', boot)
+        self.assertIn("test -f /fixture/turn-systemd.py", boot)
+        body = boot.split("prepare_turn_mount()\n{\n", 1)[1].split("\n}", 1)[0]
+        commands = """
+findmnt() {
+    case "$*" in
+        "-n -o FSTYPE -T /run") echo "$FS" ;;
+        "-n -o TARGET -T /run") echo "$TARGET" ;;
+        "-n -o PROPAGATION -T /run") echo "$STATE" ;;
+        *) exit 3 ;;
+    esac
+}
+mount() {
+    test "$*" = "--make-shared /run"
+    echo requested
+    STATE=$AFTER
+}
+"""
+        for fs, target, before, after, called, ok in [
+            ("tmpfs", "/run", "private", "shared", True, True),
+            ("overlay", "/run", "private", "shared", False, False),
+            ("tmpfs", "/", "private", "shared", False, False),
+            ("tmpfs", "/run", "shared", "shared", False, False),
+            ("tmpfs", "/run", "slave", "shared", False, False),
+            ("tmpfs", "/run", "private", "private", True, False),
+        ]:
+            with self.subTest(fs=fs, target=target, before=before, after=after):
+                result = subprocess.run(
+                    ["/bin/sh", "-eu", "-c", commands + body],
+                    env={"PATH": "/nonexistent", "FS": fs, "TARGET": target,
+                         "STATE": before, "AFTER": after},
+                    check=False, capture_output=True, text=True,
+                )
+                self.assertEqual(result.stdout.splitlines(), ["requested"] if called else [])
+                self.assertEqual(result.returncode == 0, ok, result.stderr)
+
     def run_turn(self, profile_state="complete", product_state=None, signed=None):
         return self.run_loopback(profile_state, product_state, signed)
 
