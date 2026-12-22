@@ -15,6 +15,16 @@ import test_speech_return as receipts
 
 
 class MachineTests(unittest.TestCase):
+    def test_snapshot_uses_the_copied_ca_bundle_before_first_update(self):
+        recipe = Path(__file__).with_name("speech-root.Dockerfile").read_text()
+        setup, _ = recipe.split("apt-get -o Acquire::GzipIndexes=false update --error-on=any", 1)
+        bundle = "/etc/ssl/certs/ca-certificates.crt"
+        self.assertIn(f"COPY --from=certs {bundle} {bundle}", setup)
+        self.assertIn(f'Acquire::https::CAInfo "{bundle}";', setup)
+        self.assertIn("archive=https://snapshot.debian.org/archive", setup)
+        self.assertNotIn("Verify-Peer", recipe)
+        self.assertNotIn("Verify-Host", recipe)
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
