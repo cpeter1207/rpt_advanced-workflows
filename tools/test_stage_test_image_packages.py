@@ -199,13 +199,14 @@ esac
         image = (root / "containers/test.Dockerfile").read_text()
         preparation, staging = image.split(" AS runtime-packages\n", 1)
         self.assertNotIn("/tmp/dependencies/gateways", preparation)
+        self.assertNotIn("/tmp/dependencies/media-runtime", preparation)
         stage = staging.split("target=/tmp/dependencies,ro \\\n", 1)[1].split("\n\nFROM ", 1)[0]
         program = (stage.replace("python3 /tmp/stage_test_image_packages.py / ", 'python3 "$STAGE" . ')
                    .replace("/tmp/dependencies/", "dependencies/")
                    .replace("/test-packages", "test-packages"))
         env = dict(os.environ, STAGE=str(root / "tools/stage_test_image_packages.py"))
         workers = {f"rpt-advanced-{kind}-gateway" for kind in ("asl", "echolink", "phone", "webrtc")}
-        for profile in ("standalone", "legacy", "missing", "duplicate"):
+        for profile in ("standalone", "legacy", "missing", "duplicate", "media", "media-empty", "media-duplicate"):
             with self.subTest(profile=profile):
                 work = self.fixture()
                 control = ("Package: rpt-advanced\nDepends: libc6,\n"
@@ -216,6 +217,8 @@ esac
                         (work / f"{name}_1_arm64.deb").touch()
                 else:
                     clauses = [f"{name} (>= 1)" for name in sorted(workers)]
+                    if profile.startswith("media"):
+                        clauses.append("rpt-advanced-media (>= 1)")
                     control = control.rstrip() + ",\n " + ",\n ".join(clauses) + "\n"
                 (work / "debian").mkdir()
                 (work / "debian/control").write_text(control)
@@ -226,6 +229,15 @@ esac
                     package = directory / f"rpt-advanced-{service}_1_arm64.deb"
                     package.touch()
                     expected.add(package.name)
+                if profile.startswith("media"):
+                    media = work / "dependencies/media-runtime"
+                    media.mkdir()
+                    if profile != "media-empty":
+                        package = media / "rpt-advanced-media_1_arm64.deb"
+                        package.write_text("signed media")
+                        expected.add(package.name)
+                    if profile == "media-duplicate":
+                        (media / "rpt-advanced-media_2_arm64.deb").touch()
                 gateways = work / "dependencies/gateways"
                 gateways.mkdir()
                 for name in workers:
@@ -239,10 +251,12 @@ esac
                     (gateways / "rpt-advanced-phone-gateway_2_arm64.deb").touch()
                 result = subprocess.run(["sh", "-ec", program], cwd=work, env=env,
                                         capture_output=True, text=True, check=False)
-                ok = profile in ("standalone", "legacy")
+                ok = profile in ("standalone", "legacy", "media")
                 self.assertEqual(result.returncode == 0, ok, result.stderr)
                 if ok:
                     output = work / "test-packages"
+                    if profile == "media":
+                        self.assertEqual((output / "rpt-advanced-media_1_arm64.deb").read_text(), "signed media")
                     self.assertEqual({p.name for p in output.iterdir()}, expected)
                     for package in output.glob("*-gateway_*.deb"):
                         self.assertEqual(package.read_text(), "signed")

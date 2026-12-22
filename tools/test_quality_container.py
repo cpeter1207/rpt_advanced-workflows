@@ -4,6 +4,7 @@ import fcntl
 import json
 import os
 import subprocess
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -51,6 +52,67 @@ class LoopbackDefaultsTests(unittest.TestCase):
                     self.assertEqual(target.stat().st_mode & 0o777, 0o644)
 
 
+class MediaBuildTests(unittest.TestCase):
+    def test_only_committed_media_inputs_reach_the_builder(self):
+        files = """containers/quality.Dockerfile containers/media-packages.tsv
+            Cargo.toml Cargo.lock src/lib.rs build.rs
+            worker/Cargo.toml worker/Cargo.lock worker/src/lib.rs worker/src/main.rs
+            worker/src/bin/rpt-advanced-speech.rs worker/build.rs worker/rust-toolchain.toml
+            worker/rust/media-ipc/Cargo.toml worker/rust/media-ipc/src/lib.rs
+            worker/rust/media-storage/Cargo.toml worker/rust/media-storage/src/lib.rs
+            worker/rust/media-storage/build.rs""".split()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "source tree"
+            source.mkdir()
+            for name in files + ["private/omitted", "worker/tests/omitted"]:
+                path = source / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(name)
+            env = dict(HOME=directory, PATH=f"{root}:/usr/bin:/bin", OUT=directory)
+            for args in (["init", "-q"], ["add", "."], ["commit", "-qm", "fixture"]):
+                subprocess.run(
+                    ["git", "-c", "user.name=Fixture", "-c",
+                     "user.email=fixture@example.invalid", *args],
+                    cwd=source, env=env, check=True,
+                )
+            (source / "worker/Cargo.lock").write_text("uncommitted")
+            (source / "local-only").touch()
+            docker = root / "docker"
+            docker.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$OUT/args"\ncat > "$OUT/context"\n')
+            docker.chmod(0o755)
+            identity = root / "id"
+            identity.write_text(
+                '#!/bin/sh\ncase "$1" in -u) echo "$UID_FOR_TEST";; -g) echo "$GID_FOR_TEST";; *) exit 1;; esac\n'
+            )
+            identity.chmod(0o755)
+            args = root / "args"
+            context = root / "context"
+            repo = "cpeter1207/rpt-advanced-media"
+            for owner, uid, gid in (("other/repo", "10", "20"), (repo, "0", "20"),
+                                    (repo, "10", "0"), (repo, "10", "20")):
+                result = subprocess.run(
+                    ["bash", SCRIPT.with_name("prepare-media-quality-image.sh"), source],
+                    env=dict(env, GITHUB_REPOSITORY=owner, UID_FOR_TEST=uid, GID_FOR_TEST=gid),
+                    capture_output=True, text=True, check=False,
+                )
+                if owner != repo or "0" in (uid, gid):
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertFalse(args.exists() or context.exists())
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(args.read_text().splitlines(), [
+                "build", "--pull", "--build-arg", "MEDIA_UID=10", "--build-arg",
+                "MEDIA_GID=20", "-f", "containers/quality.Dockerfile", "-t", "shared-quality:local", "-",
+            ])
+            with tarfile.open(context) as archive:
+                entries = [member for member in archive if not member.isdir()]
+                self.assertCountEqual([entry.name for entry in entries], files)
+                for entry in entries:
+                    self.assertTrue(entry.isfile())
+                    self.assertEqual(archive.extractfile(entry).read(), entry.name.encode())
+
+
 class LauncherTests(unittest.TestCase):
     def run_launcher(
         self, profile="constrained", socket="0", pull="1", result=0, locked=False
@@ -70,6 +132,12 @@ if args and args[0] == "run":
     sys.exit(int(os.environ["RESULT"]))
 """)
             docker.chmod(0o755)
+            if profile == "media":
+                identity = root / "id"
+                identity.write_text(
+                    '#!/bin/sh\ncase "$1" in -u) echo 1001;; -g) echo 1002;; *) exit 1;; esac\n'
+                )
+                identity.chmod(0o755)
             capture = root / "capture"
             lock_dir = root / ".cache/rpt-advanced"
             lock_dir.mkdir(parents=True)
@@ -139,6 +207,28 @@ if args and args[0] == "run":
         )
         self.assertIn(["container", "rm", "--force", "test-owned-container"], calls)
         self.assertTrue(any(c[:2] == ["image", "pull"] for c in calls))
+
+    def test_media_requires_local_image_and_rejects_docker_socket(self):
+        for pull, socket in (("1", "0"), ("0", "1")):
+            with self.subTest(pull=pull, socket=socket):
+                result, calls = self.run_launcher("media", socket, pull)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(calls, [])
+
+    def test_media_has_no_network_or_administrative_access(self):
+        result, calls = self.run_launcher("media", pull="0")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        args = next(call for call in calls if call[0] == "run")
+        for item in (
+            "--network=none",
+            "--cap-drop=ALL",
+            "--security-opt=no-new-privileges",
+            "--user=1001:1002",
+            "CARGO_NET_OFFLINE=true",
+        ):
+            self.assertIn(item, args)
+        self.assertNotIn("docker.sock", " ".join(args))
+        self.assertNotIn("RPTADV_TEST_OFFLINE_PUBLIC_AMY_ONLY", " ".join(args))
 
     def test_default_profile_preserves_unlimited_command(self):
         completed, calls = self.run_launcher("default")

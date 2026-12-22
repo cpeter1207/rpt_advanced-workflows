@@ -81,6 +81,17 @@ built from the selected source. The image check verifies the installed
 Release the management package to signed APT before enabling the dependency
 in the controller. Refresh both native images after the source transition.
 
+A direct Standalone dependency on `rpt-advanced-media (>= VERSION)` selects
+the worker and both crosspoint packages at one exact binary version. The
+worker’s signed `Depends` field also selects the independent facade runtime.
+The image gate checks the installed facade even when Product no longer
+imports it. The installed transaction uses the newly built File and Speech
+adapters alongside the signed worker. The gate compares both executables,
+both units and the sysusers declaration with the native archive.
+The media runtime must meet both the signed dependency and the minimum
+version `0.1.0~alpha3-1` for read-only file descriptors.
+Activation and live playback are separate controller checks.
+
 Checkouts that declare `rpt-advanced-lang-en-us` require the version 1
 catalog from signed APT. Publish the data package before changing the
 controller dependency. The action validates its version, architecture,
@@ -176,6 +187,20 @@ tools/run-in-quality-container.sh \
   ghcr.io/cpeter1207/rpt-advanced-quality-debian13:latest \
   /path/to/rpt_advanced make rust-coverage
 ```
+
+### Paired media checks
+
+The public media workflow calls `tools/prepare-media-quality-image.sh`
+through Bash on a native runner. It sends the committed Dockerfile, package
+table, both lockfiles and the Cargo inputs for target discovery to Docker.
+It does not send the rest of the checkout. Build the dependency image
+before launching the offline checks.
+
+For a media job, set `RPTADV_CONTAINER_PROFILE=media` and
+`RPTADV_CONTAINER_PULL=0`. The launcher uses the runner's non-root UID
+and GID, disables networking, drops capabilities and rejects a Docker
+socket. The caller must check the isolated voice fixture before approving
+speech tests. Selecting this profile never grants that approval.
 
 ### Constrained shared hosts
 

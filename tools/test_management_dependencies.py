@@ -29,6 +29,17 @@ PRODUCT = "librptadv-product3"
 CLI = "rpt-advanced-cli"
 JITTER = "librptadv-jitter-adapter1"
 API = "rpt-advanced-api"
+MEDIA = "rpt-advanced-media"
+FACADE = "librptadvmedia1"
+CROSSPOINT = "librptadv-audio-crosspoint1"
+CROSSPOINT_DEV = "librptadv-audio-crosspoint-dev"
+WORKER_DEPENDS = "libc6, librptadvmedia1 (>= 2.0.0-1)"
+MEDIA_FILES = (
+    "usr/libexec/rpt-advanced-speech",
+    "usr/lib/systemd/system/rpt-advanced-media.service",
+    "usr/lib/systemd/system/rpt-advanced-speech.service",
+    "usr/lib/sysusers.d/rpt-advanced-media.conf",
+)
 API_FLOOR = "0.1.0~alpha3-1"
 API_CONTROL = (
     f"Package: rpt-advanced\nDepends: libc6,\n {API} (>= {API_FLOOR}), adduser\n\n"
@@ -76,6 +87,103 @@ def gateway_units(name):
 
 
 class ManagementDependencies(unittest.TestCase):
+
+    def media_inputs(self):
+        self.paths.update({
+            MEDIA: "usr/libexec/rpt-advanced-media",
+            FACADE: f"usr/lib/{self.triplet}/librptadvmedia.so.1",
+            CROSSPOINT: f"usr/lib/{self.triplet}/librptadv_audio_crosspoint.so.1",
+            CROSSPOINT_DEV: "usr/include/rptadv_audio_crosspoint_v1.h",
+        })
+        self.fixture(MEDIA, "1.2.3", extra=MEDIA_FILES, depends=WORKER_DEPENDS)
+        self.fixture(FACADE, "2.0.0-1")
+        for package in (CROSSPOINT, CROSSPOINT_DEV):
+            self.fixture(package, "1.2.3")
+
+    def test_media_facade_requires_descriptor_support_even_with_a_weaker_dependency(self):
+        self.media_inputs()
+        control = "Package: rpt-advanced\nDepends: rpt-advanced-media (>= 1.2.3)\n"
+        self.fixture(MEDIA, "1.2.3", extra=MEDIA_FILES, depends="librptadvmedia1 (>= 0.1.0~alpha2-1)")
+        for version, compatible in (("0.1.0~alpha2-2", False), ("0.1.0~alpha3-1", True)):
+            with self.subTest(version=version):
+                self.output = self.root / f"facade-{version}"
+                self.output.mkdir()
+                self.fixture(FACADE, version)
+                result = self.download(control=control, api_runtime=True)
+                self.assertEqual(result.returncode == 0, compatible, result.stderr)
+                self.assertEqual((self.output / "media-runtime").exists(), compatible)
+
+    def test_media_rejects_missing_or_unpaired_providers(self):
+        control = "Package: rpt-advanced\nDepends: rpt-advanced-media (>= 1.2.3)\n"
+        self.media_inputs()
+        for missing in (CROSSPOINT, CROSSPOINT_DEV, FACADE):
+            with self.subTest(missing=missing):
+                self.assertNotEqual(self.download(control=control, api_runtime=True, missing=missing).returncode, 0)
+                self.assertFalse((self.output / "media-runtime").exists())
+        # Give every candidate a clean staging directory. Two matching SDK
+        # and runtime versions still fail when the worker version differs.
+        for i, (runtime, sdk, facade, depends) in enumerate((
+            ("1.2.4", "1.2.4", "2.0.0-1", WORKER_DEPENDS),
+            ("1.2.3", "1.2.3-0", "2.0.0-1", WORKER_DEPENDS),
+            ("1.2.3", "1.2.3", "1.9.9-1", WORKER_DEPENDS),
+            ("1.2.3", "1.2.3", "0.1.0~alpha2-1", "librptadvmedia1 (>= 0.1.0~alpha2-1)"),
+            ("1.2.3", "1.2.3", "2.0.0-1", "libc6"),
+            ("1.2.3", "1.2.3", "2.0.0-1", WORKER_DEPENDS + " | other"),
+        )):
+            with self.subTest(runtime=runtime, sdk=sdk, facade=facade, depends=depends):
+                self.output = self.root / f"candidate-{i}"
+                self.output.mkdir()
+                self.fixture(CROSSPOINT, runtime)
+                self.fixture(CROSSPOINT_DEV, sdk)
+                self.fixture(FACADE, facade)
+                self.fixture(MEDIA, "1.2.3", extra=MEDIA_FILES, depends=depends)
+                self.assertNotEqual(self.download(control=control, api_runtime=True).returncode, 0)
+                self.assertFalse((self.output / "media-runtime").exists())
+
+    def test_media_only_stages_for_the_declared_installed_controller(self):
+        self.media_inputs()
+        control = "Package: rpt-advanced\nDepends: libc6, rpt-advanced-media (>= 1.2.3)\n"
+        for other, image in ((control, False), (control.replace("Package: rpt-advanced", "Package: other"), True)):
+            result = self.download("production", other, api_runtime=image, jitter=False)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse(list(self.output.iterdir()))
+            self.assertFalse((self.root / "log").exists())
+        result = self.download("production", control, api_runtime=True, jitter=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        archive = next(self.repo.glob(f"{MEDIA}_*.deb"))
+        self.assertCountEqual((self.root / "log").read_text().splitlines(),
+                              [MEDIA, CROSSPOINT, CROSSPOINT_DEV, FACADE])
+        self.assertEqual({p.name.split("_")[0] for p in self.output.iterdir()},
+                         {"media-runtime", CROSSPOINT, CROSSPOINT_DEV, FACADE})
+        self.assertEqual((self.output / "media-runtime" / archive.name).read_bytes(), archive.read_bytes())
+
+    def test_media_requires_one_current_native_package_and_both_services(self):
+        self.media_inputs()
+        clause = "rpt-advanced-media (>= 1.2.3)"
+        control = f"Package: rpt-advanced\nDepends: libc6,\n {clause}\n"
+        for replacement in (clause + " | other", clause + ", " + clause, clause.replace(">=", "<<")):
+            bad = control.replace(clause, replacement)
+            self.assertNotEqual(self.download(control=bad, api_runtime=True).returncode, 0)
+        self.assertFalse((self.root / "log").exists())
+        self.assertNotEqual(self.download(control=control, api_runtime=True, missing=MEDIA).returncode, 0)
+        changes = (
+            {"arch": "all"}, {"omit": True}, {"duplicate": True}, {"version": "1.2.2"},
+            *({"extra": MEDIA_FILES[:i] + MEDIA_FILES[i + 1:]} for i in range(len(MEDIA_FILES))),
+        )
+        for index, change in enumerate(changes):
+            with self.subTest(change=change):
+                self.output = self.root / f"worker-{index}"
+                self.output.mkdir()
+                self.fixture(MEDIA, "1.2.3", extra=MEDIA_FILES, depends=WORKER_DEPENDS)
+                version = "1.2.4" if change.get("duplicate") else "1.2.3"
+                options = {"version": version, "extra": MEDIA_FILES, **change}
+                if "version" in change:
+                    for package in (CROSSPOINT, CROSSPOINT_DEV):
+                        self.fixture(package, change["version"])
+                self.fixture(MEDIA, depends=WORKER_DEPENDS, **options)
+                self.assertNotEqual(self.download(control=control, api_runtime=True).returncode, 0)
+                self.assertFalse((self.output / "media-runtime").exists())
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -101,7 +209,7 @@ class ManagementDependencies(unittest.TestCase):
         self.paths[LANG] = "usr/share/rpt-advanced/messages/v1/en-US.ftl"
         self.fixture(LANG, "1.0.0-1", arch="all", multi="foreign")
 
-    def fixture(self, name, version, *, arch=None, multi=None, omit=False, duplicate=False, extra=()):
+    def fixture(self, name, version, *, arch=None, multi=None, omit=False, duplicate=False, extra=(), depends=""):
         arch = arch or self.arch
         if not duplicate:
             for old in self.repo.glob(name + "_*.deb"):
@@ -112,6 +220,7 @@ class ManagementDependencies(unittest.TestCase):
             (tree / "DEBIAN/control").write_text(
                 f"Package: {name}\nVersion: {version}\nArchitecture: {arch}\nMaintainer: Test <test@example.invalid>\nDescription: fixture\n"
                 + (f"Multi-Arch: {multi}\n" if multi else "")
+                + (f"Depends: {depends}\n" if depends else "")
             )
             for path in (*extra, *(() if omit else (self.paths[name],))):
                 data = tree / path
@@ -398,6 +507,22 @@ apt-get() {
         clean, build = docker.split(" AS build\n")
         self.assertNotIn("media-sdk", clean)
         self.assertIn("/tmp/dependencies/media-sdk/*.deb", build)
+
+        # Product can still import the facade at build time. Reuse the signed
+        # pair and keep its build-only adapters away from the worker.
+        self.media_inputs()
+        self.output = self.root / "paired"
+        self.output.mkdir()
+        (self.root / "log").write_text("")
+        control = ("Source: fixture\nBuild-Depends: librptadv-audio-crosspoint-dev (>= 0.1.1),\n"
+                   + self.provider("media", "2.0.0-1")
+                   + "\nPackage: rpt-advanced\nDepends: rpt-advanced-media (>= 1.2.3)\n")
+        result = self.download(control=control, api_runtime=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        requested = (self.root / "log").read_text().splitlines()
+        for name in (MEDIA, CROSSPOINT, CROSSPOINT_DEV, FACADE):
+            self.assertEqual(requested.count(name), 1)
+        self.assertEqual({p.name.split("_")[0] for p in (self.output / "media-sdk").glob("*.deb")}, adapters)
 
     def test_legacy_source_does_not_request_a_management_package(self):
         result = self.download(control="Package: rpt-advanced\nDepends: libc6\n")

@@ -47,6 +47,20 @@ def api_floor(control):
     return floors.pop()
 
 
+def media_floor(control):
+    """Only the Standalone host can select the paired media and speech workers."""
+    clauses = host_dependencies(control).get("rpt-advanced", [])
+    return direct_floor(clauses, "rpt-advanced-media") or ""
+
+
+def media_facade_floor(depends):
+    """Read the required facade minimum from the signed worker's Depends field."""
+    floor = direct_floor(depends.split(","), "librptadvmedia1")
+    if not floor:
+        raise ValueError("missing signed media worker facade dependency")
+    return floor
+
+
 def gateway_floors(control):
     """Older controllers declare no workers. The new Standalone image requires all four."""
     clauses = host_dependencies(control).get("rpt-advanced", [])
@@ -60,7 +74,11 @@ def gateway_floors(control):
 
 if __name__ == "__main__":
     try:
-        read_floors = gateway_floors if sys.argv[2:] == ["--gateways"] else api_floor
+        readers = {(): api_floor, ("--gateways",): gateway_floors,
+                   ("--media",): media_floor, ("--media-facade",): media_facade_floor}
+        read_floors = readers.get(tuple(sys.argv[2:]))
+        if read_floors is None:
+            raise ValueError("unknown fixture selector")
         print(read_floors(Path(sys.argv[1]).read_text()))
     except (OSError, ValueError) as error:
         raise SystemExit(str(error)) from error
