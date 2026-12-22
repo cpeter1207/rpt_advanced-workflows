@@ -4,6 +4,26 @@ set -eu
 test "$(ls /sys/class/net)" = lo
 test -w /sys/fs/cgroup/cgroup.procs
 test -f /fixture/run
+
+prepare_turn_mount()
+{
+    # PID 1 publishes its child namespace's credentials into this tmpfs only.
+    test "$(findmnt -n -o FSTYPE -T /run)" = tmpfs
+    test "$(findmnt -n -o TARGET -T /run)" = /run
+    test "$(findmnt -n -o PROPAGATION -T /run)" = private
+    mount --make-shared /run
+    test "$(findmnt -n -o PROPAGATION -T /run)" = shared
+}
+
+if [ "$#" -ne 0 ]; then
+    test "$#" -eq 1
+    test "$1" = signed-turn
+    test "$$" = 1
+    test -f /fixture/turn-systemd.py
+    test -f /fixture/turn-config
+    prepare_turn_mount
+fi
+
 printf '#!/bin/sh\nexit 101\n' >/usr/sbin/policy-rc.d
 chmod 0755 /usr/sbin/policy-rc.d
 dpkg -i /fixture/debian/libapparmor1_*.deb /fixture/debian/libsystemd-shared_*.deb

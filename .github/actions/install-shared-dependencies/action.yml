@@ -128,7 +128,12 @@ runs:
         }
         media_floor=
         facade_staged=false
-        if [[ "${STAGE_API_RUNTIME:-false}" == true ]]; then
+        managed_review=false
+        if [[ ${INSTALL_API_FIXTURE:-false} == true && ${STAGE_API_RUNTIME:-false} != true &&
+          -f "$GITHUB_WORKSPACE/tests/run_signed_managed_fixture_inside.sh" ]]; then
+          managed_review=true
+        fi
+        if [[ "${STAGE_API_RUNTIME:-false}" == true || $managed_review == true ]]; then
           media_floor=$(python3 "$GITHUB_ACTION_PATH/api-fixture-floor.py" "$GITHUB_WORKSPACE/$control" --media)
         fi
         if [[ -f "$GITHUB_WORKSPACE/$control" ]]; then
@@ -187,7 +192,7 @@ runs:
         fi
         # The installed image needs the worker packages with the newly built
         # controller. Keep them out of the clean image and host SDK transaction.
-        if [[ "${STAGE_API_RUNTIME:-false}" == true ]]; then
+        if [[ "${STAGE_API_RUNTIME:-false}" == true || $managed_review == true ]]; then
           test ! -e "$directory/gateways"
           test ! -e "$directory/media-runtime"
           if [[ -n "$media_floor" ]]; then
@@ -324,6 +329,65 @@ runs:
               test "$(dpkg-deb -f "$archive" Architecture)" = "$arch"
             done
             sha256sum ./*.deb > SHA256SUMS
+          )
+        fi
+        if [[ $managed_review == true ]]; then
+          (
+            export LC_ALL=C
+            [[ -n $media_floor && -n $floors && $facade_staged == true ]]
+            for fixture in phone-fixture webrtc-fixture echo-fixture; do
+                (cd "$fixture" && sha256sum --strict --quiet -c SHA256SUMS)
+            done
+            for kind in phone webrtc; do
+                cmp "${kind}-fixture/rpt-advanced-$kind-gateway_"*.deb "gateways/rpt-advanced-$kind-gateway_"*.deb
+            done
+            # The worker packages and every adapter come from this one signed index.
+            seal() {
+                local expected=$1 archive package
+                local archives=(./*.deb)
+                [[ ${#archives[@]} == "$expected" ]]
+                for archive in "${archives[@]}"; do
+                    [[ -f $archive && ! -L $archive ]]
+                    package=$(dpkg-deb -f "$archive" Package)
+                    [[ $archive == ./"${package}_"*_"$arch".deb ]]
+                    [[ $(dpkg-deb -f "$archive" Architecture) == "$arch" ]]
+                done
+                sha256sum ./*.deb >SHA256SUMS
+            }
+            mkdir "$temporary/managed-signed" "$temporary/managed-media"
+            (
+                cd "$temporary/managed-signed"
+                cp "$directory"/phone-fixture/*.deb \
+                    "$directory"/gateways/rpt-advanced-asl-gateway_*.deb \
+                    "$directory"/webrtc-fixture/{rpt-advanced-webrtc-gateway,librptadv-codec-opus1}_*.deb \
+                    "$directory"/echo-fixture/librptadv-codec-speex1_*.deb .
+                signed_download librptadv-codec-ffmpeg1 librptadv-codec-dialogic1 librptadv-codec-bcg7291 \
+                    librptadv-dialogic1 librptadv-bcg729-gpl2-0
+                seal 21
+            )
+            (
+                cd "$temporary/managed-media"
+                cp "$directory"/media-runtime/rpt-advanced-media_*.deb \
+                    "$directory"/{librptadvmedia1,librptadv-audio-crosspoint1,librptadv-audio-crosspoint-dev}_*.deb \
+                    "$directory"/media-sdk/{librptadvmedia-dev,librptadv-{file,speech}-adapter{2,-dev}}_*.deb .
+                # Stock images may already have -dev packages exact-pinned to older runtimes.
+                signed_download librate-adjusting-pcm-ring3 librate-adjusting-pcm-ring3-dev \
+                    librptadv-samplerate-adapter2 librptadv-samplerate-adapter-dev
+                ring=$(dpkg-deb -f librate-adjusting-pcm-ring3_*.deb Version)
+                dpkg --compare-versions "$ring" ge 3.0.0~alpha7
+                [[ $(dpkg-deb -f librate-adjusting-pcm-ring3-dev_*.deb Version) == "$ring" ]]
+                sampler=$(dpkg-deb -f librptadv-samplerate-adapter2_*.deb Version)
+                dpkg --compare-versions "$sampler" ge 0.2.0~alpha3
+                [[ $(dpkg-deb -f librptadv-samplerate-adapter-dev_*.deb Version) == "$sampler" ]]
+                for role in file speech; do
+                    dpkg --compare-versions "$(dpkg-deb -f "librptadv-$role-adapter2_"*.deb Version)" ge 0.1.0~alpha36-1
+                done
+                seal 13
+            )
+            for cohort in managed-signed managed-media; do
+                test ! -e "$directory/$cohort"
+                mv "$temporary/$cohort" "$directory/"
+            done
           )
         fi
         # Keep signed helper prerequisites out of the image's source-built

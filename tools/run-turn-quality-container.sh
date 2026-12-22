@@ -87,7 +87,7 @@ else
 	set -- --entrypoint /usr/bin/python3 "$image" "$@"
 fi
 if [ "$systemd_worker" = true ]; then
-	create_loopback_systemd_container
+	create_loopback_systemd_container signed-turn
 else
 	create_loopback_container \
 		--env RUST_TEST_THREADS=1 --env 'LLVM_PROFILE_FILE=/fixture/profiles/webrtc-relay-%p.profraw' \

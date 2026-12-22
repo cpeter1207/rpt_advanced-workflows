@@ -66,7 +66,7 @@ mapfile -t args </fixture/config
 [[ ${#args[@]} == 3 ]]
 exec /bin/bash /fixture/phone-fixture-inside.sh "${args[0]}" /fixture/phone-test "${args[1]}" /fixture/project "${args[2]}" /run/phone-coverage
 EOF
-create_loopback_systemd_container
+create_loopback_systemd_container standard
 docker container cp "$input/." "$container:/"
 status=0
 timeout 240 docker container start --attach "$container" > "$work/guest.log" 2>&1 || status=$?

@@ -13,6 +13,16 @@ calls the reusable full quality gate: shared checks followed by native-platform
 test jobs and a parallel amd64 coverage job. Workflow-only updates do not start
 production builds. Workflow validation runs independently on pull requests.
 
+Controllers shipping `tests/run_signed_managed_fixture_inside.sh` also receive
+`RPTADV_MANAGED_FIXTURE_RUNNER` in both native review lanes. The runner takes
+`native` or `coverage`, the selected Cargo reviewer, operator CLI and station
+executable. It stages those exact files and their matching adapters, real
+signed API, catalogs, three ordinary gateways and the paired media services
+in a separate systemd sibling with only loopback. It uses the quality image's
+Asterisk solely as an isolated IAX test peer. Only AMD64 coverage returns
+profiles, after verifying the reviewer and Product build IDs. The separate
+TURN, EchoLink, phone and serial fixtures keep their own entry points.
+
 The manually dispatched **Publish quality images** workflow builds Debian 13
 images on native amd64/arm64 runners. It provides the current Rust toolchain,
 FFmpeg, libclang, and SpeexDSP runtime and development files. Both images
