@@ -273,6 +273,39 @@ runs:
             sha256sum ./*.deb > SHA256SUMS
           )
         fi
+        # Only the isolated EchoLink reviewer installs these signed runtimes.
+        echo_floor=
+        if [[ ${INSTALL_API_FIXTURE:-false} == true && ${STAGE_API_RUNTIME:-false} != true &&
+          -f "$GITHUB_WORKSPACE/$control" ]]; then
+          echo_floor=$(python3 "$GITHUB_ACTION_PATH/api-fixture-floor.py" "$GITHUB_WORKSPACE/$control" --echo)
+        fi
+        if [[ -n "$echo_floor" ]]; then
+          dpkg --validate-version "$echo_floor"
+          dpkg --compare-versions "$echo_floor" ge 0.1.0~alpha2-1
+          test ! -e "$directory/echo-fixture"
+          mkdir "$temporary/echo-fixture"
+          (
+            cd "$temporary/echo-fixture"
+            signed_download rpt-advanced-echolink-gateway librptadvecholink1 librptadv-gateway-pcm1 \
+              librptadv-codec-gsm1 librptadv-codec-speex1 librptadv-jitter-adapter1 librptadv-control-standalone-adapter1
+            files=(./*.deb)
+            [[ ${#files[@]} == 7 ]]
+            worker=rpt-advanced-echolink-gateway
+            verify_native "$worker" ge "$echo_floor" "usr/libexec/$worker"
+            verify_native "$worker" ge "$echo_floor" "usr/lib/systemd/system/$worker.socket"
+            verify_native "$worker" ge "$echo_floor" "usr/lib/systemd/system/$worker@.service"
+            lib="usr/lib/$multiarch"
+            verify_native librptadvecholink1 ge 0.1.0~alpha5-1 "$lib/librptadv_echolink.so.1"
+            verify_native librptadv-gateway-pcm1 ge "${gateway_floor:-0.1.0~alpha2-1}" "$lib/librptadv_gateway_pcm.so.1"
+            for codec in gsm speex; do
+              verify_native "librptadv-codec-${codec}1" ge 0.1.0~alpha2 "$lib/librptadv_codec_$codec.so.1"
+            done
+            verify_native librptadv-jitter-adapter1 ge 0.1.0~alpha31-1 "$lib/rpt_advanced/librptadv_jitter_adapter.so.1"
+            verify_native librptadv-control-standalone-adapter1 ge 0.1.0~alpha31-1 "$lib/rpt_advanced/librptadv_control_standalone_adapter.so.1"
+            sha256sum "${files[@]}" > SHA256SUMS
+          )
+          mv "$temporary/echo-fixture" "$directory/"
+        fi
         # The existing Product TURN review uses the real released worker.
         # Consume the authenticated archive only; never start it in the job container.
         if [[ "${STAGE_API_RUNTIME:-false}" != true && -f "$GITHUB_WORKSPACE/$control" ]] &&

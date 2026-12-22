@@ -1,4 +1,4 @@
-"""Verify quality launcher arguments and TURN profile collection with mocked Docker."""
+"""Verify quality launcher arguments and loopback profile collection with mocked Docker."""
 
 import fcntl
 import json
@@ -14,6 +14,42 @@ TURN_SCRIPT = SCRIPT.with_name("run-turn-quality-container.sh")
 
 
 class LoopbackDefaultsTests(unittest.TestCase):
+    def test_sip_fixture_matches_declared_phone_provider(self):
+        helper = SCRIPT.with_name("loopback-quality-container.sh")
+        for split in (False, True):
+            with self.subTest(split=split), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                control = root / "debian/control"
+                control.parent.mkdir()
+                control.write_text("Package: rpt-advanced\nDepends: libc6,\n" + (
+                    " rpt-advanced-phone-gateway (>= 0.1.0~alpha2-1)\n" if split else " python3\n"
+                ))
+                tests = root / "tests"
+                tests.mkdir()
+                old = tests / "test_sip_registration.py"
+                new = tests / "sip_digest_fixture.py"
+                selected, other = (new, old) if split else (old, new)
+                other.write_bytes(b"wrong registrar")
+
+                def stage(root=root):
+                    return subprocess.run(
+                        ["sh", "-ec", '. "$1"; stage_loopback_sip_fixture input', "quality", helper],
+                        cwd=root, capture_output=True, text=True, check=False,
+                    )
+
+                self.assertNotEqual(stage().returncode, 0)
+                selected.symlink_to(other)
+                self.assertNotEqual(stage().returncode, 0)
+                selected.unlink()
+                selected.touch()
+                self.assertNotEqual(stage().returncode, 0)
+                selected.write_bytes(b"selected registrar")
+                result = stage()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                target = root / "input/tests"
+                self.assertEqual(list(target.iterdir()), [target / selected.name])
+                self.assertEqual((target / selected.name).read_bytes(), selected.read_bytes())
+
     def test_catalog_is_staged_at_service_path_only_for_split_controller(self):
         for package, path in (
             ("rpt-advanced-defaults", "factory-defaults-v1.json"),
@@ -54,13 +90,15 @@ class LoopbackDefaultsTests(unittest.TestCase):
 
 class MediaBuildTests(unittest.TestCase):
     def test_only_committed_media_inputs_reach_the_builder(self):
-        files = """containers/quality.Dockerfile containers/media-packages.tsv
-            Cargo.toml Cargo.lock src/lib.rs build.rs
-            worker/Cargo.toml worker/Cargo.lock worker/src/lib.rs worker/src/main.rs
-            worker/src/bin/rpt-advanced-speech.rs worker/build.rs worker/rust-toolchain.toml
-            worker/rust/media-ipc/Cargo.toml worker/rust/media-ipc/src/lib.rs
-            worker/rust/media-storage/Cargo.toml worker/rust/media-storage/src/lib.rs
-            worker/rust/media-storage/build.rs""".split()
+        files = [
+            "containers/quality.Dockerfile", "containers/media-packages.tsv",
+            "Cargo.toml", "Cargo.lock", "src/lib.rs", "build.rs",
+            "worker/Cargo.toml", "worker/Cargo.lock", "worker/src/lib.rs", "worker/src/main.rs",
+            "worker/src/bin/rpt-advanced-speech.rs", "worker/build.rs", "worker/rust-toolchain.toml",
+            "worker/rust/media-ipc/Cargo.toml", "worker/rust/media-ipc/src/lib.rs",
+            "worker/rust/media-storage/Cargo.toml", "worker/rust/media-storage/src/lib.rs",
+            "worker/rust/media-storage/build.rs",
+        ]
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             source = root / "source tree"
@@ -69,7 +107,7 @@ class MediaBuildTests(unittest.TestCase):
                 path = source / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(name)
-            env = dict(HOME=directory, PATH=f"{root}:/usr/bin:/bin", OUT=directory)
+            env = {"HOME": directory, "PATH": f"{root}:/usr/bin:/bin", "OUT": directory}
             for args in (["init", "-q"], ["add", "."], ["commit", "-qm", "fixture"]):
                 subprocess.run(
                     ["git", "-c", "user.name=Fixture", "-c",
@@ -324,8 +362,8 @@ if args and args[0] == "run":
         self.assertIn(["container", "rm", "--force", "test-owned-container"], calls)
 
 
-class TurnProfileTests(unittest.TestCase):
-    def run_turn(self, profile_state="complete", product_state=None, signed=None):
+class LoopbackProfileFixture:
+    def run_loopback(self, profile_state="complete", product_state=None, signed=None, *, echo=False):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             output = root / "output"
@@ -349,7 +387,7 @@ def location(spec):
 if command == ["container", "inspect"]:
     print("sha256:test-quality-image")
 elif command == ["container", "create"]:
-    assert not (root / "create-args").exists(), "second TURN sibling selected"
+    assert not (root / "create-args").exists(), "second loopback sibling selected"
     (root / "create-args").write_text(json.dumps(args))
     signed = os.environ.get("MOCK_SIGNED_TURN")
     if signed:
@@ -384,10 +422,48 @@ elif command == ["container", "cp"]:
     else:
         shutil.copyfile(source, target)
 elif command == ["container", "start"]:
-    assert not (root / "started").exists(), "second TURN fixture start"
+    assert not (root / "started").exists(), "second loopback fixture start"
     (root / "started").touch()
     pattern = (root / "profile-path").read_text()
     signed = os.environ.get("MOCK_SIGNED_TURN")
+    if os.environ.get("MOCK_ECHO"):
+        create = json.loads((root / "create-args").read_text())
+        assert create[create.index("--network") + 1] == "none"
+        fixture = root / "fixture"
+        source = root / str(Path.cwd()).lstrip("/")
+        for name in ("managed_direct_echo.py", "echolink_fixture.py"):
+            assert (source / "tests" / name).is_file(), name
+        assert (fixture / "api-entrypoint").is_file()
+        profiles = fixture / "profiles"
+        if signed:
+            assert (fixture / "reviewer").read_bytes() == b"pinned"
+            assert (source / "tests/sip_digest_fixture.py").is_file()
+            assert (source / "tests/echo_worker_witness.py").is_file()
+            assert (source / "rust/product/src/management/factory_defaults.fixture.json").is_file()
+            for name in ("boot", "managed-fixture.service", "run", "echo-signed/SHA256SUMS"):
+                assert (fixture / name).is_file(), name
+            assert (fixture / "run").read_bytes() == Path(os.environ["MOCK_ECHO"]).read_bytes()
+            assert len(list((fixture / "echo-signed").glob("*.deb"))) == 7
+            assert (fixture / "debian/mock-signed-package.deb").is_file()
+            assert (fixture / "echo-config").read_text().splitlines() == [
+                str(Path.cwd()), "x86_64-linux-gnu", os.readlink("/proc/self/ns/net")
+            ]
+            (profiles / "list.profraw").write_bytes(b"inventory")
+            if signed != "no-pass":
+                print("PRODUCT_REAL_SIGNED_ECHOLINK_PASS")
+            name = "standalone-managed-direct-echo-echo-101-123.profraw"
+        else:
+            assert (fixture / "reviewer").read_bytes() == b"legacy"
+            assert (source / "tests/test_sip_registration.py").is_file()
+            assert create[create.index("--entrypoint") + 1] == "/fixture/api-entrypoint"
+            assert create[-3:] == ["--reviewer-binary", "/fixture/reviewer", "--isolated-echo"]
+            assert not (fixture / "boot").exists()
+            name = "standalone-managed-direct-echo-101-123.profraw"
+        state = os.environ["PRODUCT_TURN_PROFILE_STATE"]
+        if state != "missing":
+            (profiles / name).write_bytes(b"" if state == "empty" else b"foreground")
+        (root / "echo-evidence").touch()
+        raise SystemExit(1 if signed == "boot-failed" else 0)
     if signed:
         for file in ("boot", "run", "managed-fixture.service", "turn-systemd.py", "product-reviewer"):
             assert (root / "fixture" / file).is_file(), file
@@ -437,7 +513,18 @@ elif command not in (["container", "ls"], ["container", "rm"]):
                     'touch "${arg#*=}/coturn.deb";; esac; done'
                 ),
                 "dpkg-architecture": "printf '%s\\n' x86_64-linux-gnu",
-                "dpkg-deb": "exit 0",
+                "dpkg": 'test "$1" = --print-architecture && echo amd64',
+                "dpkg-deb": """
+                    [ -n "$MOCK_ECHO" ] || exit 0
+                    case "$1:$3" in
+                        -x:*) lib="$3/usr/lib/x86_64-linux-gnu"
+                              mkdir -p "$lib"
+                              touch "$lib/librptadv_echolink.so.1" ;;
+                        -f:Package) basename "$2" | cut -d_ -f1 ;;
+                        -f:Architecture) echo amd64 ;;
+                        *) exit 1 ;;
+                    esac
+                """,
                 "readelf": "printf '%s\\n' 'Build ID: product-id'",
                 "rustc": 'printf "%s\\n" "$TMPDIR/mock-rustup/lib"',
                 "mock-rustup/bin/llvm-profdata": (
@@ -473,19 +560,22 @@ elif command not in (["container", "ls"], ["container", "rm"]):
                     "tests/managed_station_fixture/audio.c",
                     "tests/managed_station_fixture/gpio.c",
                     "tests/managed_station_fixture/run_reviews.py",
-                    "tests/sip_digest_fixture.py",
                 ):
                     staged = workspace / name
                     staged.parent.mkdir(parents=True, exist_ok=True)
                     staged.touch()
+                registrar = "sip_digest_fixture.py" if signed else "test_sip_registration.py"
+                (workspace / "tests" / registrar).write_bytes(b"fixture")
                 control = "Package: rpt-advanced\nDepends: libc6\n"
                 if signed:
                     control = (
                         "Package: rpt-advanced\nDepends: libc6,\n"
                         " rpt-advanced-webrtc-gateway (>= 0.1.0~alpha1-1),\n"
+                        " rpt-advanced-phone-gateway (>= 0.1.0~alpha2-1)\n"
                     )
                     product_environment["MOCK_SIGNED_TURN"] = signed
-                    for folder in ("webrtc-fixture", "phone-systemd"):
+                    folders = ("phone-systemd",) if echo else ("webrtc-fixture", "phone-systemd")
+                    for folder in folders:
                         packages = workspace / "dependencies/packages" / folder
                         packages.mkdir()
                         fake_archive = packages / "mock-signed-package.deb"
@@ -500,7 +590,11 @@ elif command not in (["container", "ls"], ["container", "rm"]):
                 (workspace / "debian/control").write_text(control)
                 reviewer = root / "product-reviewer"
                 reviewer.touch()
-                args.append(reviewer)
+                if echo:
+                    args = ["sh", SCRIPT.with_name("run-echo-quality-container.sh"), "cargo"]
+                    self.stage_echo(workspace, reviewer, product_environment, signed)
+                else:
+                    args.append(reviewer)
                 product_environment["PRODUCT_TURN_PROFILE_STATE"] = product_state
             completed = subprocess.run(
                 args,
@@ -520,11 +614,21 @@ elif command not in (["container", "ls"], ["container", "rm"]):
                 capture_output=True,
             )
             profiles = sorted(path.read_bytes() for path in output.glob("*.profraw"))
-            if signed in {"missing-archive", "corrupt-archive"}:
+            if signed in {
+                "missing-archive", "corrupt-archive", "missing-witness", "missing-defaults",
+                "missing-reviewer", "missing-sip", "missing-systemd", "extra-archive",
+            }:
                 self.assertFalse((container / "create-args").exists())
+            elif echo:
+                self.assertTrue((container / "echo-evidence").exists(), completed.stdout + completed.stderr)
             elif signed:
                 self.assertTrue((container / "started").exists())
             return completed, profiles
+
+
+class TurnProfileTests(LoopbackProfileFixture, unittest.TestCase):
+    def run_turn(self, profile_state="complete", product_state=None, signed=None):
+        return self.run_loopback(profile_state, product_state, signed)
 
     def test_turn_process_profiles_are_both_collected(self):
         completed, profiles = self.run_turn()
@@ -564,6 +668,95 @@ elif command not in (["container", "ls"], ["container", "rm"]):
                 completed, profiles = self.run_turn(product_state=state)
                 self.assertNotEqual(completed.returncode, 0, completed.stdout)
                 self.assertEqual(profiles, [b"tcp fixture", b"udp fixture"])
+
+
+class EchoProfileTests(LoopbackProfileFixture, unittest.TestCase):
+    @staticmethod
+    def stage_echo(workspace, reviewer, env, signed):
+        env.update(
+            MOCK_ECHO=str(SCRIPT.with_name("run-echo-with-signed-systemd.sh")),
+            LC_ALL="C", RPTADV_COVERAGE_REVIEWER="",
+        )
+        for name in ("managed_direct_echo.py", "echolink_fixture.py"):
+            (workspace / "tests" / name).write_text("# peer\n")
+        if not signed:
+            reviewer.write_bytes(b"legacy")
+            reviewer.chmod(0o755)
+            (workspace / "tests/managed_station_fixture/run_reviews.py").write_text(
+                "def cargo_reviewer(cargo, release):\n"
+                "    assert cargo == 'cargo' and release\n"
+                f"    return {str(reviewer)!r}\n"
+            )
+            return
+
+        reviewer.write_bytes(b"pinned")
+        reviewer.chmod(0o755)
+        if signed != "missing-reviewer":
+            env["RPTADV_COVERAGE_REVIEWER"] = str(reviewer)
+        (workspace / "debian/control").write_text(
+            "Package: rpt-advanced\nDepends: libc6,\n"
+            " rpt-advanced-asl-gateway (>= 0.1.0~alpha5-1),\n"
+            " rpt-advanced-phone-gateway (>= 0.1.0~alpha2-1),\n"
+            " rpt-advanced-webrtc-gateway (>= 0.1.0~alpha4-1),\n"
+            " rpt-advanced-echolink-gateway (>= 0.1.0~alpha2-1)\n"
+        )
+        if signed != "missing-witness":
+            (workspace / "tests/echo_worker_witness.py").write_text("# witness\n")
+        if signed != "missing-defaults":
+            defaults = workspace / "rust/product/src/management/factory_defaults.fixture.json"
+            defaults.parent.mkdir(parents=True)
+            defaults.write_text("{}")
+        if signed == "missing-sip":
+            (workspace / "tests/sip_digest_fixture.py").unlink()
+        if signed == "missing-systemd":
+            (workspace / "dependencies/packages/phone-systemd/SHA256SUMS").unlink()
+
+        packages = workspace / "dependencies/packages/echo-fixture"
+        packages.mkdir()
+        names = [
+            "librptadv-codec-gsm1", "librptadv-codec-speex1", "librptadv-control-standalone-adapter1",
+            "librptadv-gateway-pcm1", "librptadv-jitter-adapter1", "librptadvecholink1",
+            "rpt-advanced-echolink-gateway",
+        ]
+        if signed == "missing-archive":
+            names.remove("librptadv-codec-speex1")
+        if signed == "extra-archive":
+            names.append("unexpected")
+        with (packages / "SHA256SUMS").open("w") as manifest:
+            for package in sorted(names):
+                archive = packages / f"{package}_1_amd64.deb"
+                archive.touch()
+                digest = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+                manifest.write(f"{digest}  ./{archive.name}\n")
+        if signed == "corrupt-archive":
+            (packages / "rpt-advanced-echolink-gateway_1_amd64.deb").write_bytes(b"changed")
+
+    def test_echo_uses_declared_worker_or_unsplit_reviewer(self):
+        for signed in (None, "ready"):
+            with self.subTest(signed=signed):
+                completed, profiles = self.run_loopback(product_state="complete", signed=signed, echo=True)
+                self.assertEqual(completed.returncode, 0, completed.stderr + completed.stdout)
+                self.assertEqual(profiles, [b"foreground"])
+
+    def test_signed_echo_refuses_incomplete_inputs_before_create(self):
+        for failure in (
+            "missing-reviewer", "missing-witness", "missing-defaults", "missing-sip",
+            "missing-systemd", "missing-archive", "extra-archive", "corrupt-archive",
+        ):
+            with self.subTest(failure=failure):
+                completed, profiles = self.run_loopback(product_state="complete", signed=failure, echo=True)
+                self.assertNotEqual(completed.returncode, 0, completed.stdout)
+                self.assertEqual(profiles, [])
+
+    def test_echo_requires_success_and_matching_foreground(self):
+        for signed, state in (
+            (None, "missing"), ("no-pass", "complete"), ("boot-failed", "complete"),
+            ("ready", "missing"), ("ready", "empty"), ("ready", "wrong-object"),
+        ):
+            with self.subTest(signed=signed, state=state):
+                completed, profiles = self.run_loopback(product_state=state, signed=signed, echo=True)
+                self.assertNotEqual(completed.returncode, 0, completed.stdout)
+                self.assertEqual(profiles, [])
 
 
 class ImageDefaultsTests(unittest.TestCase):

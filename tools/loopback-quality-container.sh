@@ -60,6 +60,22 @@ stage_loopback_defaults()
 	done
 }
 
+# Stage the registrar expected by this controller's native reviewer.
+stage_loopback_sip_fixture()
+{
+	test -r debian/control || return 1
+	if grep -q '^[[:space:]]*rpt-advanced-phone-gateway (' debian/control; then
+		sip_fixture=tests/sip_digest_fixture.py
+	else
+		sip_fixture=tests/test_sip_registration.py
+	fi
+	if [ ! -f "$sip_fixture" ] || [ -L "$sip_fixture" ] || [ ! -s "$sip_fixture" ]; then
+		printf 'Missing regular SIP fixture: %s\n' "$sip_fixture" >&2
+		return 1
+	fi
+	install -Dm644 "$sip_fixture" "$1/$sip_fixture"
+}
+
 # Reuse the installed signed API, not the parent's image or account database.
 stage_loopback_api()
 {

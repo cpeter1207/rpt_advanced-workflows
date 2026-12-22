@@ -4,6 +4,11 @@ set -eu
 directory=${1:?directory for exact signed Debian packages}
 shift
 mkdir -p "$directory/partial"
+# The shared invocation already includes libgsm1. EchoLink also needs Speex
+# for its codec and SpeexDSP for the signed jitter adapter.
+if [ -f "$directory/../echo-fixture/SHA256SUMS" ]; then
+    set -- "$@" libspeex1 libspeexdsp1
+fi
 # The quality image's apt configuration uses Debian's signed archive keyring.
 # Fail on unsigned input, and never start any services in the CI job container.
 apt-get -o "Dir::Cache::archives=$directory" -o APT::Get::AllowUnauthenticated=false \

@@ -1,9 +1,8 @@
 """Read direct runtime dependencies for the selected controller fixtures."""
-from email.parser import Parser
-from pathlib import Path
 import re
 import sys
-
+from email.parser import Parser
+from pathlib import Path
 
 HOSTS = {"rpt-advanced", "app-rpt-advanced"}
 GATEWAYS = {f"rpt-advanced-{name}-gateway" for name in ("asl", "echolink", "phone", "webrtc")}
@@ -47,6 +46,11 @@ def api_floor(control):
     return floors.pop()
 
 
+def echo_floor(control):
+    """Only the Standalone host supplies the direct EchoLink reviewer."""
+    return direct_floor(host_dependencies(control).get("rpt-advanced", []), "rpt-advanced-echolink-gateway") or ""
+
+
 def media_floor(control):
     """Only the Standalone host can select the paired media and speech workers."""
     clauses = host_dependencies(control).get("rpt-advanced", [])
@@ -74,7 +78,7 @@ def gateway_floors(control):
 
 if __name__ == "__main__":
     try:
-        readers = {(): api_floor, ("--gateways",): gateway_floors,
+        readers = {(): api_floor, ("--gateways",): gateway_floors, ("--echo",): echo_floor,
                    ("--media",): media_floor, ("--media-facade",): media_facade_floor}
         read_floors = readers.get(tuple(sys.argv[2:]))
         if read_floors is None:
