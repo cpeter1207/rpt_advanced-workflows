@@ -93,7 +93,6 @@ c59f9015342de9c2dcb2decccb3d83218849fe3e4388c723a6528254fd7606f0  /usr/lib/x86_6
 HASH
 rm -rf /var/lib/apt/lists/* /var/lib/dbus/machine-id
 rm -f /etc/apt/sources.list /usr/sbin/policy-rc.d
-install -d -m0755 /dev /proc /run /sys
 : > /etc/machine-id
 install -d -m0755 /opt/trial
 ROOT
