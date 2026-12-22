@@ -68,6 +68,10 @@ COPY tools/stage_test_image_packages.py /tmp/stage_test_image_packages.py
 # only to the installed image's package transaction.
 RUN --mount=from=dependencies,target=/tmp/dependencies,ro \
     python3 /tmp/stage_test_image_packages.py / /test-packages debian/control && \
+    if [ -d /tmp/dependencies/media-runtime ]; then \
+      set -- /tmp/dependencies/media-runtime/rpt-advanced-media_*.deb; \
+      test "$#" -eq 1 && test -f "$1" && cp "$1" /test-packages/ || exit 1; \
+    fi && \
     if grep -q '^[[:space:]]*rpt-advanced-management (' debian/control; then \
       set -- /tmp/dependencies/management/rpt-advanced-management_*.deb; \
       test "$#" -eq 1 && cp "$1" /test-packages/; \

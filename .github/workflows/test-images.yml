@@ -121,6 +121,7 @@ jobs:
             esac
             test -z "$(find /usr/lib -name app_rpt_advanced.so -print -quit)"
             ! dpkg-query -W rpt-advanced-api >/dev/null 2>&1
+            if dpkg-query -W rpt-advanced-media >/dev/null 2>&1; then exit 1; fi
             for service in asl echolink phone webrtc; do
               if dpkg-query -W "rpt-advanced-$service-gateway" >/dev/null 2>&1; then exit 1; fi
             done
@@ -151,7 +152,11 @@ jobs:
           verify_signed_file() {
             local package=$1 file=$2 directory=$3 arch=$4 version sha256
             # A direct dependency can start the field, follow a comma or span lines.
-            grep -Eiq "(^|^Depends:|,)[[:space:]]*$package([[:space:](]|$)" production/debian/control || return 0
+            local selector=$package
+            if [[ "$package" == librptadvmedia1 ]]; then
+              selector="(librptadvmedia1|rpt-advanced-media)"
+            fi
+            grep -Eiq "(^|^Depends:|,)[[:space:]]*$selector([[:space:](]|$)" production/debian/control || return 0
             local archives=("$directory/${package}_"*_"$arch".deb)
             [[ ${#archives[@]} == 1 && -f "${archives[0]}" ]]
             version=$(dpkg-deb -f "${archives[0]}" Version)
@@ -182,6 +187,11 @@ jobs:
           verify_signed_file rpt-advanced-api /usr/bin/rpt-advanced-api dependencies/packages/api "$EXPECTED_ARCH"
           multiarch=$(dpkg-architecture -qDEB_HOST_MULTIARCH)
           verify_signed_file librptadvmedia1 "/usr/lib/$multiarch/librptadvmedia.so.1" dependencies/packages "$EXPECTED_ARCH"
+          for role in rpt-advanced-media rpt-advanced-speech; do
+            verify_signed_file rpt-advanced-media "/usr/libexec/$role" dependencies/packages/media-runtime "$EXPECTED_ARCH"
+            verify_signed_file rpt-advanced-media "/usr/lib/systemd/system/$role.service" dependencies/packages/media-runtime "$EXPECTED_ARCH"
+          done
+          verify_signed_file rpt-advanced-media /usr/lib/sysusers.d/rpt-advanced-media.conf dependencies/packages/media-runtime "$EXPECTED_ARCH"
           for service in asl echolink phone webrtc; do
             worker=rpt-advanced-$service-gateway
             verify_signed_file "$worker" "/usr/libexec/$worker" dependencies/packages/gateways "$EXPECTED_ARCH"

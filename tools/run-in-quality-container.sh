@@ -29,6 +29,16 @@ esac
 profile=${RPTADV_CONTAINER_PROFILE:-default}
 case $profile in
 	default) ;;
+	media)
+		if [ "$pass_docker_socket" != '0' ] || [ "$pull_image" != '0' ]; then
+			printf '%s\n' 'media requires a locally prepared image and no Docker socket' >&2
+			exit 2
+		fi
+		media_uid=$(id -u)
+		media_gid=$(id -g)
+		test "$media_uid" -gt 0
+		test "$media_gid" -gt 0
+		;;
 	constrained)
 		if [ "$pass_docker_socket" != '0' ] || [ "$pull_image" != '1' ]; then
 			printf '%s\n' 'constrained profile requires a fresh pull and no Docker socket' >&2
@@ -36,7 +46,7 @@ case $profile in
 		fi
 		;;
 	*)
-		printf '%s\n' 'RPTADV_CONTAINER_PROFILE must be default or constrained' >&2
+		printf '%s\n' 'RPTADV_CONTAINER_PROFILE must be default, constrained or media' >&2
 		exit 2
 		;;
 esac
@@ -125,6 +135,10 @@ if [ "$profile" = constrained ]; then
 		"$run_image" timeout --signal=TERM --kill-after=15s 20m "$@"
 else
 	set -- "$run_image" "$@"
+fi
+if [ "$profile" = media ]; then
+	set -- --network=none --cap-drop=ALL --security-opt=no-new-privileges \
+		--user="$media_uid:$media_gid" --env CARGO_NET_OFFLINE=true "$@"
 fi
 if [ "$pass_docker_socket" = '1' ]; then
 	set -- --volume /var/run/docker.sock:/var/run/docker.sock "$@"

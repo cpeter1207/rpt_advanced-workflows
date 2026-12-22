@@ -67,7 +67,7 @@ ldconfig() { :; }
 
     def defaults_fixture(self, root, package="rpt-advanced-defaults",
                          path="/usr/share/rpt-advanced/factory-defaults-v1.json",
-                         architecture="all"):
+                         architecture="all", extra=()):
         source = root / "payload"
         (source / "DEBIAN").mkdir(parents=True)
         (source / "DEBIAN/control").write_text(
@@ -80,6 +80,10 @@ ldconfig() { :; }
             payload = data.with_name(data.name + ".0.1.0~alpha2")
             data.symlink_to(payload.name)
         data.write_bytes(b'{"fixture":true}\n')
+        for name in extra:
+            payload = source / name.lstrip("/")
+            payload.parent.mkdir(parents=True, exist_ok=True)
+            payload.write_bytes(data.read_bytes())
         archive = root / "fixture.deb"
         subprocess.run(
             ["dpkg-deb", "--root-owner-group", "--build", source, archive],
@@ -165,7 +169,16 @@ apt-get() {
         package = "rpt-advanced-asl-gateway"
         self.check_installed_package(package, f"/usr/libexec/{package}", "gateways", "amd64", inline=True)
 
-    def check_installed_package(self, package, path, subdir, arch, *, inline=False):
+    def test_installed_media_verifies_both_executables_and_units(self):
+        self.check_installed_package(
+            "rpt-advanced-media", "/usr/libexec/rpt-advanced-media", "media-runtime", "amd64",
+            extra=("/usr/libexec/rpt-advanced-speech",
+                   "/usr/lib/systemd/system/rpt-advanced-media.service",
+                   "/usr/lib/systemd/system/rpt-advanced-speech.service",
+                   "/usr/lib/sysusers.d/rpt-advanced-media.conf"),
+        )
+
+    def check_installed_package(self, package, path, subdir, arch, *, inline=False, extra=()):
         file = ROOT / ".github/workflows/test-images.yml"
         start = "          verify_signed_file() {"
         end = '          if [[ "$CLEAN_KIND" == standalone ]]; then'
@@ -173,24 +186,29 @@ apt-get() {
         check = textwrap.dedent(start + s.split(start, 1)[1].split(end, 1)[0])
         docker = r"""
 docker() {
+    local selected="$EXPECTED_PACKAGE" installed="$INSTALLED_CATALOG"
+    if [[ "$selected" == rpt-advanced-media && "$*" == *"PACKAGE=librptadvmedia1 "* ]]; then
+        selected=librptadvmedia1
+        installed="$INSTALLED_FACADE"
+    fi
     [[ "$*" == *'--network none '* && "$*" == *'--user rpt-advanced '* &&
-       "$*" == *"PACKAGE=$EXPECTED_PACKAGE "* && "$*" == *'EXPECTED_VERSION=1.0.0-1 '* &&
+       "$*" == *"PACKAGE=$selected "* && "$*" == *'EXPECTED_VERSION=1.0.0-1 '* &&
        "$*" == *'installed-image sh -ec '* && "$*" == *'sha256sum -c --strict -'* ]]
-    printf '%s\n' "$*" > "$RUN_LOG"
     read -r expected name
-    [[ "$name" == "$EXPECTED_PATH" ]]
-    printf '%s  %s\n' "$expected" "$INSTALLED_CATALOG" | sha256sum -c --strict -
+    printf '%s\n' "$name" >> "$RUN_LOG"
+    printf '%s  %s\n' "$expected" "$installed" | sha256sum -c --strict -
 }
 """
-        for split, archive, matching in (
-            (False, False, True),
-            (True, False, True),
-            (True, True, True),
-            (True, True, False),
-        ):
-            with self.subTest(split=split, archive=archive, matching=matching), tempfile.TemporaryDirectory() as directory:
+        worker = package == "rpt-advanced-media"
+        soname = "/usr/lib/x86_64-linux-gnu/librptadvmedia.so.1"
+        cases = [(False, False, True, True), (True, False, True, True),
+                 (True, True, True, True), (True, True, False, True)]
+        if worker:
+            cases.append((True, True, True, False))
+        for split, archive, matching, facade_ok in cases:
+            with self.subTest(case=(split, archive, matching, facade_ok)), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
-                deb, data = self.defaults_fixture(root, package, path, arch)
+                deb, data = self.defaults_fixture(root, package, path, arch, extra)
                 (root / "production/debian").mkdir(parents=True)
                 host = "rpt-advanced" if subdir else "librptadv-product3"
                 separator = ", " if inline else ",\n "
@@ -202,6 +220,15 @@ docker() {
                     packages = root / "dependencies/packages" / subdir
                     packages.mkdir(parents=True)
                     (packages / f"{package}_1.0.0-1_{arch}.deb").write_bytes(deb.read_bytes())
+                expected_paths = [path, *extra]
+                facade = root / "installed-facade"
+                if worker and archive:
+                    # Only Standalone declares the worker. Product need not
+                    # import the facade, but its installed bytes still matter.
+                    signed, payload = self.defaults_fixture(root / "facade", "librptadvmedia1", soname, arch)
+                    (packages.parent / f"librptadvmedia1_1.0.0-1_{arch}.deb").write_bytes(signed.read_bytes())
+                    facade.write_bytes(payload.read_bytes() if facade_ok else b"changed")
+                    expected_paths.append(soname)
                 installed = root / "installed.json"
                 installed.write_bytes(data.read_bytes() if matching else b'{"changed":true}\n')
                 run = root / "docker.log"
@@ -212,7 +239,7 @@ docker() {
                         os.environ,
                         INSTALLED="installed-image",
                         INSTALLED_CATALOG=str(installed),
-                        EXPECTED_PATH=path,
+                        INSTALLED_FACADE=str(facade),
                         EXPECTED_PACKAGE=package,
                         EXPECTED_ARCH="amd64",
                         RUN_LOG=str(run),
@@ -221,8 +248,12 @@ docker() {
                     text=True,
                     check=False,
                 )
-                self.assertEqual(result.returncode, int(split and not (archive and matching)), result.stderr)
+                self.assertEqual(result.returncode, int(split and not (archive and matching and facade_ok)), result.stderr)
                 self.assertEqual(run.exists(), split and archive)
+                if split and archive:
+                    self.assertIn(run.read_text().splitlines()[0], expected_paths)
+                if split and archive and matching and facade_ok:
+                    self.assertCountEqual(run.read_text().splitlines(), expected_paths)
 
     def test_apt_revalidates_metadata_without_disabling_index_hashes(self):
         source = (
