@@ -62,6 +62,10 @@ class LoopbackDefaultsTests(unittest.TestCase):
             for line, expected in (
                 (marker + "\r\n", 0),
                 ("[  122.228513] bash[427]: " + marker + "\r\n", 0),
+                ("bash[427]: " + marker + "\r\n", 0),
+                ("[  122.228513] systemd-nspawn[80]: bash[427]: " + marker + "\r\n", 0),
+                ("[  122.228513] systemd-nspawn[80]: bash[427]: + echo " + marker + "\n", 1),
+                ("[  122.228513] systemd-nspawn[80]: bash[427]: " + marker + "_NOT\n", 1),
                 ("prefix " + marker + "\n", 1),
                 (marker + "_NOT", 1),
             ):

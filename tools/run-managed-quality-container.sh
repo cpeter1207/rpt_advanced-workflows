@@ -115,12 +115,20 @@ if [ "$extra" = yes ]; then
         ".$workspace"/examples/rpt_advanced.service.json >>fixture/compiled.sha256)
 fi
 cat "$input/fixture/compiled.sha256"
-create_loopback_systemd_container standard
-docker container cp "$input/." "$container:/"
+guest_profiles=/fixture/profiles
+if [ "$arch" = amd64 ]; then
+    # shellcheck source=tools/loopback-nspawn-managed.sh
+    . "$(dirname "$0")/loopback-nspawn-managed.sh"
+    create_managed_nspawn_container "$input"
+    guest_profiles=/fixture-root/fixture/profiles
+else
+    create_loopback_systemd_container standard
+    docker container cp "$input/." "$container:/"
+fi
 status=0
 run_loopback_systemd_container 650 "$work/guest.log" || status=$?
 # A successful container exit is necessary but not sufficient.
-if [ "$status" != 0 ] || ! grep -Fq PRODUCT_REAL_SIGNED_MANAGED_PASS "$work/guest.log"; then
+if [ "$status" != 0 ] || ! loopback_systemd_log_has_marker "$work/guest.log" PRODUCT_REAL_SIGNED_MANAGED_PASS; then
     printf 'Managed %s %s fixture failed (container status %s)\n' "$arch" "$mode" "$status" >&2
     tail -n 150 "$work/guest.log" >&2
     grep -Eo 'MANAGED_STAGE_[A-Z_]+' "$work/guest.log" | tail -1 >&2 || :
@@ -130,7 +138,7 @@ if [ "$extra" = yes ]; then
     loopback_systemd_log_has_marker "$work/guest.log" PRODUCT_REAL_SIGNED_EXTRA_COVERAGE_PASS
 fi
 if [ "$mode" = coverage ]; then
-    docker container cp "$container:/fixture/profiles" "$work/profiles"
+    docker container cp "$container:$guest_profiles" "$work/profiles"
     test -d "$work/profiles"
     test ! -L "$work/profiles"
     set -- "$work"/profiles/*.profraw

@@ -105,6 +105,8 @@ class ManagementDependencies(unittest.TestCase):
                     ["sh", "-ec", '. "$0"; stage_loopback_systemd "$@"', helper, target, root, *args],
                     check=True, capture_output=True,
                 )
+                self.assertEqual((target / "fixture/debian/SHA256SUMS").read_bytes(),
+                                 (root / "SHA256SUMS").read_bytes())
                 unit = (target / "fixture/managed-fixture.service").read_text()
                 self.assertIn("SuccessAction=exit\n", unit)
                 self.assertIn("FailureAction=exit\n", unit)
@@ -344,6 +346,8 @@ gh() {
                     self.assertIn(package, args)
                 for package in ("dbus", "dbus-daemon", "libopus0", "ffmpeg", "libswresample5"):
                     self.assertEqual(package in args, group == "managed-systemd")
+                for package in ("systemd-sysv", "systemd-container", "libfdisk1"):
+                    self.assertEqual(package in args, group == "managed-systemd" and self.arch == "amd64")
 
     def media_inputs(self):
         self.paths.update({
