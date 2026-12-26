@@ -17,8 +17,10 @@ if [ -f "$directory/../echo-fixture/SHA256SUMS" ]; then
 fi
 # The quality image's apt configuration uses Debian's signed archive keyring.
 # Fail on unsigned input, and never start any services in the CI job container.
+# Stage iproute2's RPC runtime pair even if installed in the job; the clean
+# sibling may not have either package.
 apt-get -o "Dir::Cache::archives=$directory" -o APT::Get::AllowUnauthenticated=false \
     --download-only --reinstall -y --no-install-recommends install \
-    systemd libsystemd-shared libapparmor1 adduser iproute2 "$@"
+    systemd libsystemd-shared libapparmor1 adduser iproute2 libtirpc3t64 libtirpc-common "$@"
 cd "$directory"
 sha256sum ./*.deb >SHA256SUMS
