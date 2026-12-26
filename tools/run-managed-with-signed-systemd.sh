@@ -15,6 +15,7 @@ export RPTADV_TEST_PARENT_NETNS=${config[3]}
 case "$arch:$mode" in arm64:native|amd64:native|amd64:coverage) ;; *) exit 2 ;; esac
 [[ $(readlink /proc/self/ns/net) != "$RPTADV_TEST_PARENT_NETNS" ]]
 [[ $(readlink /proc/self/ns/net) == "$(readlink /proc/1/ns/net)" ]]
+[[ ! -e /dev/kvm && ! -e /dev/snd && ! -e /dev/vda && ! -e /usr/bin/rpt-advanced ]]
 [[ -z ${LD_LIBRARY_PATH:-} && -z ${LD_PRELOAD:-} ]]
 cd /
 sha256sum --strict --quiet -c /fixture/compiled.sha256
@@ -29,12 +30,26 @@ for header in rptadv_portaudio_alsa_adapter rptadv_gpio_adapter; do
     test -r "/fixture/sdk/usr/include/$header/$header.h" ||
         test -r "/fixture/sdk/usr/include/$multiarch/$header/$header.h"
 done
-for cohort in managed-signed managed-media; do
+for cohort in managed-signed managed-media managed-sdk-compat; do
     (cd "/fixture/$cohort" && sha256sum --strict --quiet -c SHA256SUMS)
 done
 systemctl start dbus.service
 test -S /run/dbus/system_bus_socket
 systemctl is-active --quiet dbus.service
+# Align stale development package pins in the disposable sibling, without
+# changing the original controller's mandatory 34-archive transaction.
+echo MANAGED_STAGE_SDK_COMPAT
+compat=(/fixture/managed-sdk-compat/*.deb)
+archives=(/fixture/managed-signed/*.deb /fixture/managed-media/*.deb)
+[[ ${#compat[@]} == 2 && ${#archives[@]} == 34 ]]
+codec=$(dpkg-deb -f /fixture/managed-sdk-compat/librptadv-codec-dev_*.deb Version)
+iax=$(dpkg-deb -f /fixture/managed-sdk-compat/librptadv-iax2-client-dev_*.deb Version)
+if [[ $(dpkg-query -W -f='${db:Status-Abbrev} ${Version}' librptadv-codec-dev 2>/dev/null || :) != "ii  $codec" ||
+      $(dpkg-query -W -f='${db:Status-Abbrev} ${Version}' librptadv-iax2-client-dev 2>/dev/null || :) != "ii  $iax" ]]; then
+    dpkg -i "${archives[@]}" "${compat[@]}"
+    [[ -z $(dpkg --audit) ]]
+    apt-get check
+fi
 cd "$workspace"
 echo MANAGED_STAGE_REVIEW
 exec /bin/bash tests/run_signed_managed_fixture_inside.sh "$arch" "$mode" "$workspace" \

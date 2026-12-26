@@ -182,9 +182,13 @@ class ManagementDependencies(unittest.TestCase):
                        "codec-pcm1", "codec-spandsp1", "codec-ilbc1", "codec-opus1",
                        "codec-g7111", "codec-ffmpeg1", "codec-dialogic1", "codec-bcg7291"):
             extra["librptadv-" + suffix] = "usr/share/" + suffix
+        for name in ("librptadv-codec-dev", "librptadv-iax2-client-dev"):
+            extra[name] = "usr/share/" + name
         self.paths.update(extra)
         for name in extra:
             self.fixture(name, "2.0.0-1" if name == "librptadvmedia-dev" else "4.0.0-1")
+        for name in ("librptadv-codec-gsm1", "librptadv-codec-speex1"):
+            self.fixture(name, "4.0.0-1")
         (self.root / "tests").mkdir()
         (self.root / "tests/run_signed_managed_fixture_inside.sh").write_text("exit 1\n")
         return (
@@ -196,7 +200,7 @@ class ManagementDependencies(unittest.TestCase):
     def test_managed_reviews_require_separate_signed_worker_and_gateway_sets(self):
         result = self.download(control=self.managed_inputs(), api_fixture=True, jitter=False)
         self.assertEqual(result.returncode, 0, result.stderr)
-        for group, count in (("managed-signed", 21), ("managed-media", 13)):
+        for group, count in (("managed-signed", 21), ("managed-media", 13), ("managed-sdk-compat", 2)):
             directory = self.output / group
             self.assertEqual(len(list(directory.glob("*.deb"))), count)
             manifest = (directory / "SHA256SUMS").read_text().splitlines()
@@ -205,6 +209,18 @@ class ManagementDependencies(unittest.TestCase):
                            check=True, cwd=directory)
         self.assertFalse(any(self.output.glob("rpt-advanced-*.deb")))
         self.assertFalse(any((self.output / "managed-signed").glob("*echolink*.deb")))
+
+    def test_managed_reviews_reject_a_stale_sdk_pair(self):
+        control = self.managed_inputs()
+        for package in ("librptadv-codec-dev", "librptadv-iax2-client-dev"):
+            with self.subTest(package=package):
+                self.output = self.root / package
+                self.output.mkdir()
+                self.fixture(package, "3.0.0-1")
+                result = self.download(control=control, api_fixture=True, jitter=False)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse((self.output / "managed-sdk-compat").exists())
+                self.fixture(package, "4.0.0-1")
 
     def test_managed_reviews_reject_a_stale_paired_ring(self):
         control = self.managed_inputs()

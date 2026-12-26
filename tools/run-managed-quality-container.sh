@@ -90,7 +90,7 @@ for package in dependencies/packages/*.deb; do
     dpkg-deb -x "$package" "$sdk"
 done
 stage_loopback_defaults "$sdk" "$input"
-for cohort in managed-signed managed-media; do
+for cohort in managed-signed managed-media managed-sdk-compat; do
     dir=dependencies/packages/$cohort
     export LC_ALL=C
     test ! -L "$dir"
@@ -122,6 +122,7 @@ run_loopback_systemd_container 650 "$work/guest.log" || status=$?
 # A successful container exit is necessary but not sufficient.
 if [ "$status" != 0 ] || ! grep -Fq PRODUCT_REAL_SIGNED_MANAGED_PASS "$work/guest.log"; then
     printf 'Managed %s %s fixture failed (container status %s)\n' "$arch" "$mode" "$status" >&2
+    tail -n 150 "$work/guest.log" >&2
     grep -Eo 'MANAGED_STAGE_[A-Z_]+' "$work/guest.log" | tail -1 >&2 || :
     exit 1
 fi

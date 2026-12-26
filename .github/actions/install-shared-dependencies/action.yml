@@ -354,7 +354,7 @@ runs:
                 done
                 sha256sum ./*.deb >SHA256SUMS
             }
-            mkdir "$temporary/managed-signed" "$temporary/managed-media"
+            mkdir "$temporary/managed-signed" "$temporary/managed-media" "$temporary/managed-sdk-compat"
             (
                 cd "$temporary/managed-signed"
                 cp "$directory"/phone-fixture/*.deb \
@@ -384,7 +384,18 @@ runs:
                 done
                 seal 13
             )
-            for cohort in managed-signed managed-media; do
+            (
+                cd "$temporary/managed-sdk-compat"
+                signed_download librptadv-codec-dev librptadv-iax2-client-dev
+                seal 2
+                codec=$(dpkg-deb -f librptadv-codec-dev_*.deb Version)
+                iax=$(dpkg-deb -f librptadv-iax2-client-dev_*.deb Version)
+                for role in g711 pcm gsm opus speex spandsp bcg729 ilbc dialogic ffmpeg; do
+                    [[ $(dpkg-deb -f "$temporary/managed-signed/librptadv-codec-${role}1_"*.deb Version) == "$codec" ]]
+                done
+                [[ $(dpkg-deb -f "$temporary/managed-signed/librptadv-iax2-client2_"*.deb Version) == "$iax" ]]
+            )
+            for cohort in managed-signed managed-media managed-sdk-compat; do
                 test ! -e "$directory/$cohort"
                 mv "$temporary/$cohort" "$directory/"
             done
