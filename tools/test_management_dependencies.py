@@ -320,34 +320,38 @@ gh() {
         self.assertFalse((self.output / "managed-media").exists())
 
     def test_managed_debian_prerequisites_are_separate_from_phone(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            # No package manager runs. Record only the requested dependency lists.
-            apt = root / "apt-get"
-            apt.write_text(
-                "#!/bin/sh\nset -eu\nout=${2#Dir::Cache::archives=}\n"
-                "test -d \"$out/partial\"\nprintf '%s\\n' \"$@\" >\"$out/fake.deb\"\n"
-            )
-            apt.chmod(0o755)
-            for group in ("managed-media", "echo-fixture"):
-                directory = root / group
-                directory.mkdir()
-                (directory / "SHA256SUMS").touch()
-            subprocess.run(
-                ["sh", ROOT / "tools/stage-phone-systemd-apt.sh",
-                 root / "phone-systemd", "libgsm1", "libspandsp2t64"],
-                check=True, env=dict(os.environ, PATH=str(root) + os.pathsep + os.environ["PATH"]),
-            )
-            for group in ("managed-systemd", "phone-systemd"):
-                args = (root / group / "fake.deb").read_text().splitlines()
-                for package in ("libgsm1", "libspandsp2t64", "libspeex1", "libspeexdsp1",
-                                "systemd", "iproute2", "libtirpc3t64", "libtirpc-common",
-                                "--download-only", "APT::Get::AllowUnauthenticated=false"):
-                    self.assertIn(package, args)
-                for package in ("dbus", "dbus-daemon", "libopus0", "ffmpeg", "libswresample5"):
-                    self.assertEqual(package in args, group == "managed-systemd")
-                for package in ("systemd-sysv", "systemd-container", "libfdisk1"):
-                    self.assertEqual(package in args, group == "managed-systemd" and self.arch == "amd64")
+        for arch in ("amd64", "arm64"):
+            with self.subTest(arch=arch), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                # No package manager runs. Record only the requested dependency lists.
+                apt = root / "apt-get"
+                apt.write_text(
+                    "#!/bin/sh\nset -eu\nout=${2#Dir::Cache::archives=}\n"
+                    "test -d \"$out/partial\"\nprintf '%s\\n' \"$@\" >\"$out/fake.deb\"\n"
+                )
+                apt.chmod(0o755)
+                dpkg = root / "dpkg"
+                dpkg.write_text(f'#!/bin/sh\n[ "$1" = --print-architecture ] && echo {arch}\n')
+                dpkg.chmod(0o755)
+                for group in ("managed-media", "echo-fixture"):
+                    directory = root / group
+                    directory.mkdir()
+                    (directory / "SHA256SUMS").touch()
+                subprocess.run(
+                    ["sh", ROOT / "tools/stage-phone-systemd-apt.sh",
+                     root / "phone-systemd", "libgsm1", "libspandsp2t64"],
+                    check=True, env=dict(os.environ, PATH=str(root) + os.pathsep + os.environ["PATH"]),
+                )
+                for group in ("managed-systemd", "phone-systemd"):
+                    args = (root / group / "fake.deb").read_text().splitlines()
+                    for package in ("libgsm1", "libspandsp2t64", "libspeex1", "libspeexdsp1",
+                                    "systemd", "iproute2", "libtirpc3t64", "libtirpc-common",
+                                    "--download-only", "APT::Get::AllowUnauthenticated=false"):
+                        self.assertIn(package, args)
+                    for package in ("dbus", "dbus-daemon", "libopus0", "ffmpeg", "libswresample5"):
+                        self.assertEqual(package in args, group == "managed-systemd")
+                    for package in ("systemd-sysv", "systemd-container", "libfdisk1"):
+                        self.assertEqual(package in args, group == "managed-systemd")
 
     def media_inputs(self):
         self.paths.update({

@@ -115,16 +115,11 @@ if [ "$extra" = yes ]; then
         ".$workspace"/examples/rpt_advanced.service.json >>fixture/compiled.sha256)
 fi
 cat "$input/fixture/compiled.sha256"
-guest_profiles=/fixture/profiles
-if [ "$arch" = amd64 ]; then
-    # shellcheck source=tools/loopback-nspawn-managed.sh
-    . "$(dirname "$0")/loopback-nspawn-managed.sh"
-    create_managed_nspawn_container "$input"
-    guest_profiles=/fixture-root/fixture/profiles
-else
-    create_loopback_systemd_container standard
-    docker container cp "$input/." "$container:/"
-fi
+# Use the same mapped native managed guest on AMD64 and ARM64.
+# shellcheck source=tools/loopback-nspawn-managed.sh
+. "$(dirname "$0")/loopback-nspawn-managed.sh"
+create_managed_nspawn_container "$input"
+guest_profiles=/fixture-root/fixture/profiles
 status=0
 run_loopback_systemd_container 650 "$work/guest.log" || status=$?
 # A successful container exit is necessary but not sufficient.
