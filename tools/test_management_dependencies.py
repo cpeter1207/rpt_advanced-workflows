@@ -234,7 +234,8 @@ class ManagementDependencies(unittest.TestCase):
             for group in ("managed-systemd", "phone-systemd"):
                 args = (root / group / "fake.deb").read_text().splitlines()
                 for package in ("libgsm1", "libspandsp2t64", "libspeex1", "libspeexdsp1",
-                                "systemd", "--download-only", "APT::Get::AllowUnauthenticated=false"):
+                                "systemd", "iproute2", "libtirpc3t64", "libtirpc-common",
+                                "--download-only", "APT::Get::AllowUnauthenticated=false"):
                     self.assertIn(package, args)
                 for package in ("dbus", "dbus-daemon", "libopus0", "ffmpeg", "libswresample5"):
                     self.assertEqual(package in args, group == "managed-systemd")
