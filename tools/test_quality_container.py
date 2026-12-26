@@ -77,6 +77,23 @@ class LoopbackDefaultsTests(unittest.TestCase):
                     )
                     self.assertEqual(result.returncode, expected)
 
+    def test_exported_managed_root_has_only_loopback_hosts(self):
+        helper = SCRIPT.with_name("loopback-nspawn-managed.sh")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            docker = root / "docker"
+            docker.write_text('#!/bin/sh\n[ "$#" = 4 ] && [ "$1" = container ] && [ "$2" = cp ] && '
+                              '[ "$4" = test-container:/fixture-root/etc/hosts ] && cp "$3" "$OUTPUT"\n')
+            docker.chmod(0o755)
+            target = root / "copied-hosts"
+            env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ["PATH"], OUTPUT=str(target))
+            result = subprocess.run(
+                ["sh", "-ec", '. "$1"; work="$2"; container=test-container; stage_managed_loopback_hosts',
+                 "quality", helper, root], env=env, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(target.read_text(), "127.0.0.1 localhost\n::1 localhost ip6-localhost ip6-loopback\n")
+
     def test_sip_fixture_matches_declared_phone_provider(self):
         helper = SCRIPT.with_name("loopback-quality-container.sh")
         for split in (False, True):

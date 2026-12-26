@@ -14,6 +14,14 @@ cleanup_managed_nspawn()
     fi
 }
 
+stage_managed_loopback_hosts()
+{
+    # Docker export omits the source container's mounted /etc/hosts.
+    # The offline guest needs only loopback name resolution (no host DNS).
+    printf '127.0.0.1 localhost\n::1 localhost ip6-localhost ip6-loopback\n' >"$work/guest-hosts"
+    docker container cp "$work/guest-hosts" "$container:/fixture-root/etc/hosts"
+}
+
 create_managed_nspawn_container()
 {
     test "$#" -eq 1
@@ -79,6 +87,7 @@ UNIT
     # The shell uses a pipeline; require success from both commands.
     bash -o pipefail -c 'docker container export "$1" | docker container cp - "$2:/fixture-root"' \
         _ "$prepared" "$container"
+    stage_managed_loopback_hosts
     docker container rm --volumes "$prepared" >/dev/null
     prepared=
 }
