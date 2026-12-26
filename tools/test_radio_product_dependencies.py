@@ -44,13 +44,15 @@ apt-get() {
 ldconfig() { :; }
 """
         cases = (
-            ("", "", False),
-            (".", "Source: candidate\nBuild-Depends: cargo, libssl-dev, pkg-config\n", True),
-            ("production", "Source: candidate\nBuild-Depends: cargo,\n libssl-dev (>= 3.5), pkg-config\n", True),
-            ("production", "Source: candidate\nBuild-Depends: libssl-dev-tools\n\n"
-             "Package: candidate\nDepends: libssl-dev\n", False),
+            ("", "", ()),
+            (".", "Source: candidate\nBuild-Depends: cargo, libssl-dev, pkg-config\n", ("libssl-dev",)),
+            ("production", "Source: candidate\nBuild-Depends: cargo,\n libssl-dev (>= 3.5), pkg-config\n", ("libssl-dev",)),
+            (".", "Source: candidate\nBuild-Depends: cargo, libsystemd-dev, pkg-config\n", ("libsystemd-dev",)),
+            ("production", "Source: candidate\nBuild-Depends: cargo,\n libssl-dev, libsystemd-dev, pkg-config\n", ("libssl-dev", "libsystemd-dev")),
+            ("production", "Source: candidate\nBuild-Depends: libssl-dev-tools, libsystemd-dev-tools\n\n"
+             "Package: candidate\nDepends: libssl-dev, libsystemd-dev\n", ()),
         )
-        for layout, control, ssl in cases:
+        for layout, control, sdks in cases:
             with self.subTest(layout=layout, control=control), tempfile.TemporaryDirectory() as work:
                 archive = Path(work) / "librptadvdtmf1_0.1.0~alpha3-1_amd64.deb"
                 archive.touch()
@@ -77,8 +79,7 @@ ldconfig() { :; }
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
                 expected = ["install", "--reinstall", "--allow-downgrades", "-y", str(archive)]
-                if ssl:
-                    expected.append("libssl-dev")
+                expected.extend(sdks)
                 self.assertEqual(log.read_text().splitlines(), expected)
 
     def defaults_fixture(self, root, package="rpt-advanced-defaults",
