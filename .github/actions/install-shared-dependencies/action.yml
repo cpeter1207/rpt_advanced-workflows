@@ -466,11 +466,87 @@ runs:
           (cd bootstrap && apt-get "${options[@]}" download librptadvremote-dev librptadv-hamlib-adapter-dev)
           cp librptadvremote1_*.deb librptadv-hamlib-adapter1_*.deb bootstrap/
         fi
+    - name: Reuse exact released managed codec and IAX2 SDKs
+      id: managed-sdk
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        MANIFEST_PATH: ${{ inputs.manifest }}
+      run: |
+        set -euo pipefail
+        directory="$GITHUB_WORKSPACE/dependencies/packages"
+        if [[ ! -d "$directory/managed-signed" ]]; then
+          printf 'manifest=%s\n' "$MANIFEST_PATH" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        test -f "$MANIFEST_PATH"
+        architecture=$(dpkg --print-architecture)
+        case "$architecture" in amd64|arm64) ;; *) exit 1 ;; esac
+        for cohort in managed-signed managed-sdk-compat; do
+          (cd "$directory/$cohort" && sha256sum --strict --quiet -c SHA256SUMS)
+        done
+        for repository in rptadv-codec-adapters librptadviax2; do
+          entry=$(jq -ce --arg repository "$repository" '
+            [.[] | select(.repository == $repository)] |
+            if length == 1 then .[0] else error("missing or duplicate managed SDK pin") end
+          ' "$MANIFEST_PATH")
+          pin=$(jq -er 'select(keys == ["packages","repository","sha"]) | .sha |
+            select(test("^[0-9a-f]{40}$"))' <<< "$entry")
+          case "$repository" in
+            rptadv-codec-adapters)
+              expected='["librptadv-bcg729-gpl2-0","librptadv-codec-bcg7291","librptadv-codec-dev","librptadv-codec-dialogic1","librptadv-codec-ffmpeg1","librptadv-codec-g7111","librptadv-codec-gsm1","librptadv-codec-ilbc1","librptadv-codec-opus1","librptadv-codec-pcm1","librptadv-codec-spandsp1","librptadv-codec-speex1","librptadv-dialogic1","librptadv-ilbc2-2"]'
+              runtime=librptadv-codec-g7111
+              ;;
+            librptadviax2)
+              expected='["librptadv-iax2-client-dev","librptadv-iax2-client2"]'
+              runtime=librptadv-iax2-client2
+              ;;
+          esac
+          jq -e --argjson expected "$expected" '.packages | sort == $expected' <<< "$entry" >/dev/null
+          version=$(dpkg-deb -f "$directory/managed-signed/${runtime}_"*.deb Version)
+          [[ "$version" =~ ^0\.1\.0~alpha([0-9]+)(-1\.deb13)?$ ]]
+          tag="v0.1.0-alpha${BASH_REMATCH[1]}"
+          [[ $(gh api "repos/cpeter1207/$repository/commits/$tag" --jq .sha) == "$pin" ]]
+          metadata=$(gh api "repos/cpeter1207/$repository/releases/tags/$tag")
+          jq -e --arg tag "$tag" '.tag_name == $tag and .draft == false' <<< "$metadata" >/dev/null
+          while IFS= read -r package; do
+            case "$package" in
+              *-dev) cohort=managed-sdk-compat ;;
+              *) cohort=managed-signed ;;
+            esac
+            archives=("$directory/$cohort/${package}_"*_"$architecture".deb)
+            [[ ${#archives[@]} == 1 && -f "${archives[0]}" && ! -L "${archives[0]}" ]]
+            archive=${archives[0]}
+            [[ $(dpkg-deb -f "$archive" Package) == "$package" ]]
+            [[ $(dpkg-deb -f "$archive" Architecture) == "$architecture" ]]
+            asset_name=${archive##*/}
+            # GitHub normalizes the Debian version tilde to a dot in asset names.
+            asset_name=${asset_name//\~/.}
+            digest=$(jq -er --arg name "$asset_name" '
+              [.assets[] | select(.name == $name)] |
+              if length == 1 then .[0].digest else error("missing or ambiguous release asset") end |
+              select(test("^sha256:[0-9a-f]{64}$")) | ltrimstr("sha256:")
+            ' <<< "$metadata")
+            printf '%s  %s\n' "$digest" "$archive" | sha256sum --strict -c -
+            test ! -e "$directory/${archive##*/}"
+            cp "$archive" "$directory/"
+            cp "$archive" "$directory/bootstrap/"
+          done < <(jq -r '.packages[]' <<< "$entry")
+          printf 'Managed signed SDK %s %s matches exact source %s\n' "$repository" "$tag" "$pin"
+        done
+        filtered="$directory/.managed-candidate-dependencies.json"
+        test ! -e "$filtered"
+        jq 'map(select(.repository != "librptadviax2" and .repository != "rptadv-codec-adapters"))' "$MANIFEST_PATH" >"$filtered"
+        printf 'manifest=%s\n' "$filtered" >> "$GITHUB_OUTPUT"
     - uses: cpeter1207/rptadv-shared-library-workflows/actions/install-candidate-dependencies@main
       with:
-        manifest: ${{ inputs.manifest }}
+        manifest: ${{ steps.managed-sdk.outputs.manifest }}
         package-directory: dependencies/packages
         install: 'false'
+    - name: Remove temporary filtered dependency manifest
+      if: always()
+      shell: bash
+      run: rm -f -- "$GITHUB_WORKSPACE/dependencies/packages/.managed-candidate-dependencies.json"
     - id: dependencies
       shell: bash
       env:

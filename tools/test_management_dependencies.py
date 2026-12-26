@@ -1,5 +1,7 @@
 """Exercise signed management intake without contacting or installing on a host."""
 
+import hashlib
+import json
 import os
 import subprocess
 import tempfile
@@ -108,6 +110,91 @@ class ManagementDependencies(unittest.TestCase):
                 self.assertIn("FailureAction=exit\n", unit)
                 self.assertEqual([line for line in unit.splitlines() if line.startswith("TimeoutStartSec=")],
                                  [f"TimeoutStartSec={seconds}"])
+
+    def test_exact_managed_release_sdk_selection(self):
+        step = ACTION.split("    - name: Reuse exact released managed codec and IAX2 SDKs", 1)[1]
+        run = textwrap.dedent(step.split("      run: |\n", 1)[1].split(
+            "    - uses: cpeter1207/rptadv-shared-library-workflows", 1)[0])
+        groups = {
+            "rptadv-codec-adapters": (
+                "a" * 40, "0.1.0~alpha2-1.deb13", "v0.1.0-alpha2",
+                ["librptadv-codec-dev"]
+                + ["librptadv-codec-" + role + "1" for role in
+                   ("g711", "pcm", "gsm", "speex", "opus", "ffmpeg", "bcg729", "ilbc", "spandsp", "dialogic")]
+                + ["librptadv-bcg729-gpl2-0", "librptadv-ilbc2-2", "librptadv-dialogic1"],
+            ),
+            "librptadviax2": ("b" * 40, "0.1.0~alpha17", "v0.1.0-alpha17",
+                            ["librptadv-iax2-client2", "librptadv-iax2-client-dev"]),
+        }
+        pins = []
+        artifacts = {}
+        metadata = {}
+        for repository, (pin, version, tag, packages) in groups.items():
+            pins.append({"repository": repository, "sha": pin, "packages": packages})
+            assets = []
+            for package in packages:
+                self.paths[package] = "usr/share/sdk-test/" + package
+                self.fixture(package, version)
+                archive = next(self.repo.glob(package + "_*.deb"))
+                artifacts[package] = archive
+                assets.append({"name": archive.name.replace("~", "."),
+                               "digest": "sha256:" + hashlib.sha256(archive.read_bytes()).hexdigest()})
+            metadata[repository] = {"tag_name": tag, "draft": False, "assets": assets}
+        other = {"repository": "librptadvradio", "sha": "c" * 40,
+                 "packages": ["librptadvradio5", "librptadvradio-dev"]}
+        pins.append(other)
+        gh = r"""
+gh() {
+    case "$2" in
+        repos/cpeter1207/rptadv-codec-adapters/commits/v0.1.0-alpha2)
+            cat "$GITHUB_WORKSPACE/codec-pin" ;;
+        repos/cpeter1207/librptadviax2/commits/v0.1.0-alpha17)
+            cat "$GITHUB_WORKSPACE/iax-pin" ;;
+        repos/cpeter1207/rptadv-codec-adapters/releases/tags/v0.1.0-alpha2)
+            cat "$GITHUB_WORKSPACE/codec-release" ;;
+        repos/cpeter1207/librptadviax2/releases/tags/v0.1.0-alpha17)
+            cat "$GITHUB_WORKSPACE/iax-release" ;;
+        *) return 90 ;;
+    esac
+}
+"""
+        for scenario in ("valid", "wrong-pin", "wrong-digest", "ordinary"):
+            with self.subTest(scenario=scenario):
+                root = self.root / scenario
+                output = root / "dependencies/packages"
+                output.mkdir(parents=True)
+                (output / "bootstrap").mkdir()
+                manifest = root / "dependencies.json"
+                manifest.write_text(json.dumps(pins))
+                (root / "codec-pin").write_text("d" * 40 if scenario == "wrong-pin" else "a" * 40)
+                (root / "iax-pin").write_text("b" * 40)
+                codec_release = json.loads(json.dumps(metadata["rptadv-codec-adapters"]))
+                if scenario == "wrong-digest":
+                    codec_release["assets"][0]["digest"] = "sha256:" + "0" * 64
+                (root / "codec-release").write_text(json.dumps(codec_release))
+                (root / "iax-release").write_text(json.dumps(metadata["librptadviax2"]))
+                if scenario != "ordinary":
+                    for cohort in ("managed-signed", "managed-sdk-compat"):
+                        folder = output / cohort
+                        folder.mkdir()
+                        for package, archive in artifacts.items():
+                            if package.endswith("-dev") == (cohort == "managed-sdk-compat"):
+                                (folder / archive.name).write_bytes(archive.read_bytes())
+                        (folder / "SHA256SUMS").write_bytes(subprocess.check_output(
+                            ["sha256sum", *sorted(p.name for p in folder.glob("*.deb"))], cwd=folder))
+                result = subprocess.run(["bash", "-c", gh + run], cwd=root, capture_output=True,
+                                        env=dict(os.environ, GITHUB_WORKSPACE=str(root),
+                                                 MANIFEST_PATH=str(manifest), GITHUB_OUTPUT=str(root / "out")),
+                                        text=True, check=False)
+                self.assertEqual(result.returncode == 0, scenario in ("valid", "ordinary"), result.stderr)
+                self.assertEqual(json.loads(manifest.read_text()), pins)
+                if scenario == "valid":
+                    self.assertEqual(json.loads((output / ".managed-candidate-dependencies.json").read_text()), [other])
+                    for archive in artifacts.values():
+                        for folder in (output, output / "bootstrap"):
+                            self.assertEqual((folder / archive.name).read_bytes(), archive.read_bytes())
+                else:
+                    self.assertFalse((output / ".managed-candidate-dependencies.json").exists())
 
     def test_managed_runner_rejects_bad_identity_before_docker(self):
         with tempfile.TemporaryDirectory() as tmp:
