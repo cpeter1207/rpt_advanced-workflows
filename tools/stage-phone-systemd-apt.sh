@@ -15,8 +15,8 @@ fi
 if [ -f "$directory/../echo-fixture/SHA256SUMS" ]; then
     set -- "$@" libspeex1 libspeexdsp1
 fi
-# Only the managed AMD64 fixture needs the additional native supervisor.
-if [ "${directory##*/}" = managed-systemd ] && [ "$(dpkg --print-architecture)" = amd64 ]; then
+# The managed fixture uses a mapped native systemd supervisor on both architectures.
+if [ "${directory##*/}" = managed-systemd ]; then
     set -- "$@" systemd-sysv systemd-container libfdisk1
 fi
 # The quality image's apt configuration uses Debian's signed archive keyring.
