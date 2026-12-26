@@ -14,6 +14,65 @@ TURN_SCRIPT = SCRIPT.with_name("run-turn-quality-container.sh")
 
 
 class LoopbackDefaultsTests(unittest.TestCase):
+    def test_systemd_console_and_exit_status(self):
+        helper = SCRIPT.with_name("loopback-quality-container.sh")
+        for variant in ("standard", "signed-turn"):
+            for guest_status, expected in (("0", 0), ("41", 41), ("invalid", 1)):
+                with self.subTest(variant=variant, guest_status=guest_status), tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    docker = root / "docker"
+                    docker.write_text(
+                        '#!/bin/sh\nprintf "%s\\n" "$*" >> "$TRACE"\n'
+                        'case "$2" in\n'
+                        'create) echo test-container ;;\n'
+                        'start) echo test-container ;;\n'
+                        'wait) echo "$GUEST_STATUS" ;;\n'
+                        'logs) echo witness ;;\n'
+                        '*) exit 73 ;;\nesac\n'
+                    )
+                    docker.chmod(0o755)
+                    trace = root / "trace"
+                    log = root / "guest.log"
+                    env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ["PATH"],
+                               TRACE=str(trace), GUEST_STATUS=guest_status)
+                    result = subprocess.run(
+                        ["sh", "-ec", '. "$1"; image=test-image; scope=test-scope; '
+                         'create_loopback_systemd_container "$2"; '
+                         'run_loopback_systemd_container 2 "$3"',
+                         "quality", helper, variant, log],
+                        env=env, capture_output=True, text=True, check=False,
+                    )
+                    self.assertEqual(result.returncode, expected, result.stderr)
+                    calls = trace.read_text().splitlines()
+                    self.assertIn("--tty", calls[0])
+                    self.assertIn("--network none", calls[0])
+                    self.assertIn("--cgroupns private", calls[0])
+                    self.assertEqual(calls[1:], [
+                        "container start test-container",
+                        "container wait test-container",
+                        "container logs test-container",
+                    ])
+                    self.assertEqual(log.read_text(), "witness\n")
+
+    def test_systemd_console_marker_requires_complete_line(self):
+        helper = SCRIPT.with_name("loopback-quality-container.sh")
+        marker = "PRODUCT_REAL_SIGNED_EXTRA_COVERAGE_PASS"
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "guest.log"
+            for line, expected in (
+                (marker + "\r\n", 0),
+                ("[  122.228513] bash[427]: " + marker + "\r\n", 0),
+                ("prefix " + marker + "\n", 1),
+                (marker + "_NOT", 1),
+            ):
+                with self.subTest(line=line):
+                    log.write_bytes(line.encode())
+                    result = subprocess.run(
+                        ["sh", "-ec", '. "$1"; loopback_systemd_log_has_marker "$2" "$3"',
+                         "quality", helper, log, marker], check=False,
+                    )
+                    self.assertEqual(result.returncode, expected)
+
     def test_sip_fixture_matches_declared_phone_provider(self):
         helper = SCRIPT.with_name("loopback-quality-container.sh")
         for split in (False, True):
@@ -392,7 +451,7 @@ elif command == ["container", "create"]:
     signed = os.environ.get("MOCK_SIGNED_TURN")
     if signed:
         # The signed path must not quietly boot the legacy Python/API entrypoint.
-        assert "--privileged" in args and "--network" in args, args
+        assert "--privileged" in args and "--network" in args and "--tty" in args, args
         assert args[args.index("--network") + 1] == "none"
         assert args[args.index("--cgroupns") + 1] == "private"
         assert not {"--volume", "-v", "--mount", "--pid"} & set(args)
@@ -404,7 +463,7 @@ elif command == ["container", "create"]:
             assert args[-2:] == ["/fixture/boot", "signed-turn"]
         pattern = "/fixture/profiles/webrtc-relay-%p.profraw"
     else:
-        assert "--privileged" not in args
+        assert "--privileged" not in args and "--tty" not in args
         assert "signed-turn" not in args
         pattern, = (a.split("=", 1)[1] for a in args if a.startswith("LLVM_PROFILE_FILE="))
     (root / "profile-path").write_text(pattern)
@@ -432,6 +491,12 @@ elif command == ["container", "start"]:
     (root / "started").touch()
     pattern = (root / "profile-path").read_text()
     signed = os.environ.get("MOCK_SIGNED_TURN")
+    if signed:
+        assert args == ["container", "start", "test-turn"]
+        (root / "guest-exit").write_text("1" if signed == "boot-failed" else "0")
+        (root / "guest-log").write_text("")
+    else:
+        assert "--attach" in args
     if os.environ.get("MOCK_ECHO"):
         create = json.loads((root / "create-args").read_text())
         assert create[create.index("--network") + 1] == "none"
@@ -456,7 +521,7 @@ elif command == ["container", "start"]:
             ]
             (profiles / "list.profraw").write_bytes(b"inventory")
             if signed != "no-pass":
-                print("PRODUCT_REAL_SIGNED_ECHOLINK_PASS")
+                (root / "guest-log").write_text("PRODUCT_REAL_SIGNED_ECHOLINK_PASS\\n")
             name = "standalone-managed-direct-echo-echo-101-123.profraw"
         else:
             assert (fixture / "reviewer").read_bytes() == b"legacy"
@@ -469,15 +534,15 @@ elif command == ["container", "start"]:
         if state != "missing":
             (profiles / name).write_bytes(b"" if state == "empty" else b"foreground")
         (root / "echo-evidence").touch()
-        raise SystemExit(1 if signed == "boot-failed" else 0)
+        raise SystemExit(0)
     if signed:
         for file in ("boot", "run", "managed-fixture.service", "turn-systemd.py", "product-reviewer"):
             assert (root / "fixture" / file).is_file(), file
         assert "--inside" not in (root / "fixture/run").read_text()
         assert "/fixture/api-entrypoint" in (root / "fixture/run").read_text()
         if signed == "boot-failed":
-            print("mock native systemd boot refused")
-            raise SystemExit(1)
+            (root / "guest-log").write_text("mock native systemd boot refused\\n")
+            raise SystemExit(0)
     state = os.environ["TURN_PROFILE_STATE"]
     if state == "partial":
         directory = (root / "coverage-directory").read_text()
@@ -499,7 +564,7 @@ elif command == ["container", "start"]:
             for item in create[-3:]:
                 assert (root / item.lstrip("/")).is_file(), item
         else:
-            print("PRODUCT_REAL_SIGNED_WEBRTC_COTURN_PASS")
+            (root / "guest-log").write_text("PRODUCT_REAL_SIGNED_WEBRTC_COTURN_PASS\\n")
         assert "--network" in create and create[create.index("--network") + 1] == "none"
         if product != "missing":
             profiles = root / "fixture/profiles/product"
@@ -509,6 +574,12 @@ elif command == ["container", "start"]:
                 (profiles / f"{prefix}{suffix}.profraw").write_bytes(
                     b"" if product == "empty" else content
                 )
+elif command == ["container", "wait"]:
+    assert os.environ.get("MOCK_SIGNED_TURN") and (root / "started").exists()
+    print((root / "guest-exit").read_text())
+elif command == ["container", "logs"]:
+    assert os.environ.get("MOCK_SIGNED_TURN") and (root / "started").exists()
+    print((root / "guest-log").read_text(), end="")
 elif command not in (["container", "ls"], ["container", "rm"]):
     raise SystemExit(f"unexpected Docker command: {args}")
 """)

@@ -118,15 +118,15 @@ cat "$input/fixture/compiled.sha256"
 create_loopback_systemd_container standard
 docker container cp "$input/." "$container:/"
 status=0
-timeout 650 docker container start --attach "$container" >"$work/guest.log" 2>&1 || status=$?
-# A failed oneshot can also exit through systemd's poweroff action.
+run_loopback_systemd_container 650 "$work/guest.log" || status=$?
+# A successful container exit is necessary but not sufficient.
 if [ "$status" != 0 ] || ! grep -Fq PRODUCT_REAL_SIGNED_MANAGED_PASS "$work/guest.log"; then
     printf 'Managed %s %s fixture failed (container status %s)\n' "$arch" "$mode" "$status" >&2
     grep -Eo 'MANAGED_STAGE_[A-Z_]+' "$work/guest.log" | tail -1 >&2 || :
     exit 1
 fi
 if [ "$extra" = yes ]; then
-    grep -Fxq PRODUCT_REAL_SIGNED_EXTRA_COVERAGE_PASS "$work/guest.log"
+    loopback_systemd_log_has_marker "$work/guest.log" PRODUCT_REAL_SIGNED_EXTRA_COVERAGE_PASS
 fi
 if [ "$mode" = coverage ]; then
     docker container cp "$container:/fixture/profiles" "$work/profiles"

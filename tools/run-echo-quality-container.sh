@@ -95,10 +95,10 @@ printf 'Running managed direct EchoLink coverage in %s\n' "$image"
 docker container cp "$input/." "$container:/"
 status=0
 if [ "$systemd_worker" = true ]; then
-	timeout 300 docker container start --attach "$container" >"$work/guest.log" 2>&1 || status=$?
+	run_loopback_systemd_container 300 "$work/guest.log" || status=$?
 	cat "$work/guest.log"
 	test "$status" = 0
-	# systemd powers down after either a failed or a successful oneshot.
+	# A successful container exit is necessary but not sufficient.
 	grep -Fq PRODUCT_REAL_SIGNED_ECHOLINK_PASS "$work/guest.log"
 	docker container cp "$container:/fixture/profiles" "$work/profiles"
 	set -- "$work/profiles/standalone-managed-direct-echo-echo-"*.profraw
