@@ -113,7 +113,7 @@ stage_loopback_systemd()
 	esac
 	(cd "$systemd_packages" && sha256sum --strict -c SHA256SUMS)
 	install -d "$input_root/fixture/debian"
-	cp "$systemd_packages/"*.deb "$input_root/fixture/debian/"
+	cp "$systemd_packages/"*.deb "$systemd_packages/SHA256SUMS" "$input_root/fixture/debian/"
 	install -Dm755 "$(dirname "$0")/loopback-systemd-boot.sh" "$input_root/fixture/boot"
 	cat >"$input_root/fixture/managed-fixture.service" <<UNIT
 [Unit]
@@ -166,5 +166,5 @@ loopback_systemd_log_has_marker()
 	case "$2" in
 		''|*[!A-Z0-9_]*) return 1 ;;
 	esac
-	sed 's/\r$//' "$1" | grep -Eq "^(\\[[[:space:]]*[0-9]+\\.[0-9]+\\] [^[:space:]]+\\[[0-9]+\\]: )?${2}$"
+	sed 's/\r$//' "$1" | grep -Eq "^(\\[[[:space:]]*[0-9]+\\.[0-9]+\\] )?(systemd-nspawn\\[[0-9]+\\]: )?([^[:space:]]+\\[[0-9]+\\]: )?${2}$"
 }
