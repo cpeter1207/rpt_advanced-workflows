@@ -58,6 +58,24 @@ stage_loopback_sip_fixture "$source"
 stage_loopback_api "$input"
 test -s "$input/fixture/rpt-advanced-api.sysusers"
 install -m755 "$reviewer" "$input/fixture/reviewer"
+extra=no
+if [ "$mode" = coverage ] && [ -n "${RPTADV_COVERAGE_PEER_REVIEWER:-}${RPTADV_COVERAGE_STANDALONE_REVIEWER:-}" ]; then
+    peer=${RPTADV_COVERAGE_PEER_REVIEWER:?}
+    standalone=${RPTADV_COVERAGE_STANDALONE_REVIEWER:?}
+    case "$peer" in "$target"/release/deps/rptadv_peer_support-*) ;; *) exit 2 ;; esac
+    case "$standalone" in "$target"/release/deps/rpt_advanced_standalone-*) ;; *) exit 2 ;; esac
+    for binary in "$peer" "$standalone"; do
+        test -f "$binary" && test -x "$binary"
+        test "$(realpath -e "$binary")" = "$binary"
+    done
+    install -m755 "$peer" "$input/fixture/peer-reviewer"
+    install -m755 "$standalone" "$input/fixture/standalone-reviewer"
+    for file in debian/rpt-advanced.service debian/service-stop examples/rpt_advanced.service.json; do
+        test -f "$file" && test ! -L "$file"
+        install -Dm644 "$file" "$source/$file"
+    done
+    extra=yes
+fi
 install -m755 "$cli" "$input/fixture/rpt-advanced-cli"
 install -m755 "$controller" "$source/build/rpt-advanced"
 for dso in librptadv_product.so.3 librptadv_file_adapter.so.2 librptadv_speech_adapter.so.2 \
@@ -91,6 +109,11 @@ printf '%s\n' "$arch" "$mode" "$workspace" "$(readlink /proc/self/ns/net)" >"$in
 install -Dm644 "$(dirname "$0")/run-managed-with-signed-systemd.sh" "$input/fixture/run"
 (cd "$input" && sha256sum fixture/reviewer fixture/rpt-advanced-cli \
     usr/bin/rpt-advanced-api ".$workspace"/build/* >fixture/compiled.sha256)
+if [ "$extra" = yes ]; then
+    (cd "$input" && sha256sum fixture/peer-reviewer fixture/standalone-reviewer \
+        ".$workspace"/debian/rpt-advanced.service ".$workspace"/debian/service-stop \
+        ".$workspace"/examples/rpt_advanced.service.json >>fixture/compiled.sha256)
+fi
 cat "$input/fixture/compiled.sha256"
 create_loopback_systemd_container standard
 docker container cp "$input/." "$container:/"
@@ -101,6 +124,9 @@ if [ "$status" != 0 ] || ! grep -Fq PRODUCT_REAL_SIGNED_MANAGED_PASS "$work/gues
     printf 'Managed %s %s fixture failed (container status %s)\n' "$arch" "$mode" "$status" >&2
     grep -Eo 'MANAGED_STAGE_[A-Z_]+' "$work/guest.log" | tail -1 >&2 || :
     exit 1
+fi
+if [ "$extra" = yes ]; then
+    grep -Fxq PRODUCT_REAL_SIGNED_EXTRA_COVERAGE_PASS "$work/guest.log"
 fi
 if [ "$mode" = coverage ]; then
     docker container cp "$container:/fixture/profiles" "$work/profiles"
@@ -122,6 +148,13 @@ if [ "$mode" = coverage ]; then
         test -n "$id"
         grep -Fxq "$id" "$work/ids"
     done
+    if [ "$extra" = yes ]; then
+        for binary in "$peer" "$standalone"; do
+            id=$(readelf -n "$binary" | awk '/Build ID:/ {print $3; exit}')
+            test -n "$id"
+            grep -Fxq "$id" "$work/ids"
+        done
+    fi
     cp "$@" "$profile_dir/"
 fi
 printf 'Managed %s %s fixture passed\n' "$arch" "$mode"
