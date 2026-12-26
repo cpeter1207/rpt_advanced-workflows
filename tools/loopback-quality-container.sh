@@ -118,8 +118,8 @@ stage_loopback_systemd()
 	cat >"$input_root/fixture/managed-fixture.service" <<UNIT
 [Unit]
 Description=Managed isolated controller integration fixtures
-SuccessAction=poweroff-force
-FailureAction=poweroff-force
+SuccessAction=exit
+FailureAction=exit
 [Service]
 Type=oneshot
 ExecStart=/bin/bash /fixture/run
@@ -140,5 +140,31 @@ create_loopback_systemd_container()
 	# No host mounts, no host PID/cgroup namespace, and no interface other than lo.
 	# Only the disposable sibling needs privileges for packaged systemd hardening.
 	create_loopback_container --privileged --cgroupns private --tmpfs /run --tmpfs /run/lock \
-		--stop-signal SIGRTMIN+3 --entrypoint /bin/sh "$image" /fixture/boot "$@"
+		--stop-signal SIGRTMIN+3 --tty --entrypoint /bin/sh "$image" /fixture/boot "$@"
+}
+
+# Run only the isolated systemd sibling, preserve its genuine exit status and
+# capture the console even when a fixture fails or reaches its time limit.
+run_loopback_systemd_container()
+{
+	docker container start "$container" >/dev/null || return "$?"
+	wait_status=0
+	guest_exit=$(timeout "$1" docker container wait "$container") || wait_status=$?
+	docker container logs "$container" >"$2" 2>&1 || return "$?"
+	[ "$wait_status" = 0 ] || return "$wait_status"
+	case "$guest_exit" in
+		''|*[!0-9]*) return 1 ;;
+	esac
+	[ "$guest_exit" -le 255 ] || return 1
+	return "$guest_exit"
+}
+
+# A systemd console can prepend its timestamp and sender to journal output.
+# Keep the raw log intact and require the entire marker, not a substring.
+loopback_systemd_log_has_marker()
+{
+	case "$2" in
+		''|*[!A-Z0-9_]*) return 1 ;;
+	esac
+	sed 's/\r$//' "$1" | grep -Eq "^(\\[[[:space:]]*[0-9]+\\.[0-9]+\\] [^[:space:]]+\\[[0-9]+\\]: )?${2}$"
 }

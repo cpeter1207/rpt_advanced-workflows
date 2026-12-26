@@ -113,7 +113,11 @@ cp "$relay_test" "$work/input/fixture/webrtc_relay"
 sha256sum "$fixture" "$relay_test"
 printf 'Running TURN coverage in %s\n' "$image"
 docker container cp "$work/input/." "$container:/"
-timeout 300 docker container start --attach "$container" > "$work/guest.log" 2>&1 || status=$?
+if [ "$systemd_worker" = true ]; then
+	run_loopback_systemd_container 300 "$work/guest.log" || status=$?
+else
+	timeout 300 docker container start --attach "$container" > "$work/guest.log" 2>&1 || status=$?
+fi
 cat "$work/guest.log"
 [ "${status:-0}" -eq 0 ]
 if [ "$systemd_worker" = true ]; then

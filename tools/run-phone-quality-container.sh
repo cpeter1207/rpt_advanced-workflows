@@ -69,7 +69,7 @@ EOF
 create_loopback_systemd_container standard
 docker container cp "$input/." "$container:/"
 status=0
-timeout 240 docker container start --attach "$container" > "$work/guest.log" 2>&1 || status=$?
+run_loopback_systemd_container 240 "$work/guest.log" || status=$?
 cat "$work/guest.log"
 [ "$status" = 0 ]
 grep -Fq PHONE_EXACT_SYSTEMD_BOTH_PASS "$work/guest.log"

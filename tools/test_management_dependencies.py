@@ -89,7 +89,7 @@ class ManagementDependencies(unittest.TestCase):
     def test_managed_batch_budget_is_scoped_to_the_ordinary_reviewer(self):
         runner = (ROOT / "tools/run-managed-quality-container.sh").read_text()
         self.assertIn('stage_loopback_systemd "$input" dependencies/packages/managed-systemd managed-batch', runner)
-        self.assertIn("timeout 650 docker container start --attach", runner)
+        self.assertIn('run_loopback_systemd_container 650 "$work/guest.log"', runner)
         helper = ROOT / "tools/loopback-quality-container.sh"
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -104,6 +104,8 @@ class ManagementDependencies(unittest.TestCase):
                     check=True, capture_output=True,
                 )
                 unit = (target / "fixture/managed-fixture.service").read_text()
+                self.assertIn("SuccessAction=exit\n", unit)
+                self.assertIn("FailureAction=exit\n", unit)
                 self.assertEqual([line for line in unit.splitlines() if line.startswith("TimeoutStartSec=")],
                                  [f"TimeoutStartSec={seconds}"])
 
