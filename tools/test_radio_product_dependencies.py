@@ -43,27 +43,43 @@ apt-get() {
 }
 ldconfig() { :; }
 """
-        with tempfile.TemporaryDirectory() as work:
-            archive = Path(work) / "librptadvdtmf1_0.1.0~alpha3-1_amd64.deb"
-            archive.touch()
-            log = Path(work) / "apt.log"
-            result = subprocess.run(
-                ["bash", "-ec", apt + install],
-                env=dict(
-                    os.environ,
-                    directory=work,
-                    INSTALL_PACKAGES="true",
-                    APT_LOG=str(log),
-                ),
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(
-                log.read_text().splitlines(),
-                ["install", "--reinstall", "--allow-downgrades", "-y", str(archive)],
-            )
+        cases = (
+            ("", "", False),
+            (".", "Source: candidate\nBuild-Depends: cargo, libssl-dev, pkg-config\n", True),
+            ("production", "Source: candidate\nBuild-Depends: cargo,\n libssl-dev (>= 3.5), pkg-config\n", True),
+            ("production", "Source: candidate\nBuild-Depends: libssl-dev-tools\n\n"
+             "Package: candidate\nDepends: libssl-dev\n", False),
+        )
+        for layout, control, ssl in cases:
+            with self.subTest(layout=layout, control=control), tempfile.TemporaryDirectory() as work:
+                archive = Path(work) / "librptadvdtmf1_0.1.0~alpha3-1_amd64.deb"
+                archive.touch()
+                log = Path(work) / "apt.log"
+                if layout:
+                    checkout = Path(work) / layout
+                    (checkout / ".github").mkdir(parents=True)
+                    (checkout / ".github/dependencies.json").write_text("[]\n")
+                    (checkout / "debian").mkdir()
+                    (checkout / "debian/control").write_text(control)
+                result = subprocess.run(
+                    ["bash", "-euo", "pipefail", "-c", apt + install],
+                    env=dict(
+                        os.environ,
+                        directory=work,
+                        INSTALL_PACKAGES="true",
+                        APT_LOG=str(log),
+                        GITHUB_WORKSPACE=work,
+                        MANIFEST_PATH=f"{layout}/.github/dependencies.json" if layout else "",
+                    ),
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                expected = ["install", "--reinstall", "--allow-downgrades", "-y", str(archive)]
+                if ssl:
+                    expected.append("libssl-dev")
+                self.assertEqual(log.read_text().splitlines(), expected)
 
     def defaults_fixture(self, root, package="rpt-advanced-defaults",
                          path="/usr/share/rpt-advanced/factory-defaults-v1.json",
