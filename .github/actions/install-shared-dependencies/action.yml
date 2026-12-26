@@ -522,6 +522,17 @@ runs:
           if [[ -d "$directory/management" ]]; then
             packages+=("$directory/management"/*.deb)
           fi
+          # Native Rust dependencies may use OpenSSL through pkg-config.
+          # Honor the source's declared SDK in the same signed Debian transaction.
+          if [[ -n "${MANIFEST_PATH:-}" ]]; then
+            control="$GITHUB_WORKSPACE/$(dirname -- "$MANIFEST_PATH")/../debian/control"
+            if [[ -f "$control" ]]; then
+              build_depends=$(awk '/^Build-Depends:/ { ongoing = 1; sub(/^Build-Depends:[[:space:]]*/, " "); print; next } !/^[[:space:]]/ { ongoing = 0 } ongoing { print }' "$control")
+              if grep -Eq '(^|[[:space:],])libssl-dev([[:space:],(:]|$)' <<< "$build_depends"; then
+                packages+=(libssl-dev)
+              fi
+            fi
+          fi
           DEBIAN_FRONTEND=noninteractive apt-get install --reinstall --allow-downgrades -y "${packages[@]}"
           ldconfig
         fi
